@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Privacy Policy — ReceivO</title>
+  <style>
+    body { margin: 0; background: #131210; color: #151514; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; line-height: 1.6; padding: 24px 16px; }
+    main { max-width: 640px; margin: 0 auto; background: #f8f6f1; padding: 28px 24px; border-radius: 6px; box-shadow: 0 18px 40px rgba(0,0,0,0.45); }
+    h1 { margin-top: 0; font-size: 1.5rem; letter-spacing: -0.02em; }
+    h2 { font-size: 1.05rem; margin-top: 1.5rem; }
+    p, li { color: #3d3b36; font-size: 0.95rem; }
+    a { color: #b63a10; }
+    .meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; color: #6e6a60; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="meta">RECEIVO &middot; EFFECTIVE DEC 2026</p>
+    <h1>Privacy Policy</h1>
+    <p>ReceivO is a group receipt-splitting web application designed to minimize data collection. This policy explains what data is processed in Offline Pass-Around mode versus optional Live Room mode.</p>
+
+    <h2>1. Offline Pass-Around Mode (Zero Cloud Storage)</h2>
+    <p>By default, ReceivO runs 100% locally in your browser using <code>localStorage</code>. Squad names, items, payment notes, and wallet details never leave your device unless you choose to click <strong>Go Live</strong>.</p>
+
+    <h2>2. Optional Live Rooms &amp; Host Accounts</h2>
+    <ul>
+      <li><strong>Host sign-in:</strong> Hosts sign in via Google OAuth or passwordless Email OTP/Magic Link (powered by Supabase Auth). We store your email address and user ID to manage your Live Tabs and optional Saved Wallets.</li>
+      <li><strong>Zero-login guests:</strong> Friends who join via a room link receive a temporary anonymous session ID so they can claim their seat and items without creating an account.</li>
+      <li><strong>Receipt &amp; wallet data:</strong> In Live Rooms, we store receipt items, display names, payment statuses/reference notes, and any payment channel details or QR code images the Taya/Host uploads. QR images are stored in a private bucket and served only to joined room members via short-lived (1-hour) signed URLs.</li>
+    </ul>
+
+    <h2>3. Automatic 30-Day Data Retention</h2>
+    <p>Live Rooms, their participant lists, items, payments, and room QR images automatically expire and are permanently purged <strong>30 days</strong> after creation. Hosts can also immediately wipe a Live Room and its QR images at any time via <strong>Invite &rarr; Delete Room &amp; Wipe Wallets</strong>.</p>
+
+    <h2>4. Your Rights &amp; Account Deletion</h2>
+    <p>In line with the Philippine Data Privacy Act of 2012 (RA 10173) and global privacy standards, you may export a local JSON backup or permanently delete your Host account—including all Live Rooms, Saved Wallets, and uploaded QR images—at any time from <strong>My Tabs &rarr; Delete Account</strong>.</p>
+
+    <h2>5. Third-Party Infrastructure</h2>
+    <p>ReceivO uses Supabase (database, authentication, private file storage, and realtime sync) and Google Fonts. We do not sell user data, run third-party ad trackers, or process money transfers directly.</p>
+
+    <p style="margin-top: 2rem;"><a href="./">&larr; Back to ReceivO</a></p>
+  </main>
+</body>
+</html>

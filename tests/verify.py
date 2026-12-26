@@ -114,6 +114,12 @@ def check_static_and_security() -> int:
     schema_fns = set(re.findall(r"create or replace function public\.([a-z0-9_]+)", schema))
     expect(not (rpcs - schema_fns), f"Missing RPCs in supabase/schema.sql: {sorted(rpcs - schema_fns)}")
 
+    expect((ROOT / "supabase" / "migration_v2_3.sql").exists(), "Missing supabase/migration_v2_3.sql")
+    expect("items_cleanup_invalid_claims_after_update" in schema, "schema.sql missing atomic item claim cleanup trigger")
+    expect("expires_at <= now()" in schema, "schema.sql missing expired-room claim lock check")
+    expect("stripLiveMetadataForOffline" in app and "resetLiveRuntimeState" in app, "app.js missing offline teardown helpers")
+    expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
+
     # 4. Template XSS & security headers
     expect(
         not re.findall(r'src="\$\{(?:safeQr|activeQrUrl|sanitizeDataImageUrl)', app),
@@ -181,6 +187,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     block2 = app_src[app_src.index("function makeId(") : app_src.index("let state = normalize(")]
     lock_block = app_src[app_src.index("const inFlightActions = new Set();") : app_src.index("function flashButtonCopied(")]
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
+    strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
 
     suite_js = f"""
 const _log = (typeof console !== "undefined" && typeof console.log === "function")
@@ -260,6 +267,7 @@ globalThis.fetch = fetch;
 {block2}
 {lock_block}
 {helper_block}
+{strip_block}
 
 function makeSession(o) {{
   return Object.assign({{
@@ -400,6 +408,69 @@ test("U09 getInitials handles empty, single, multi-word, extra spaces", () => {{
   eq(getInitials("  sam   lee  "), "SL");
 }});
 
+test("U10 centavo boundary: 0.01 share is unpaid, 0.01 paid is partial, pending on 0 owed is pending", () => {{
+  var r1 = calculateShares(makeSession({{
+    participants: [{{ id: "p1", name: "A", isLibre: false }}, {{ id: "p2", name: "B", isLibre: false }}, {{ id: "p3", name: "C", isLibre: false }}],
+    items: [{{ id: "i1", name: "Candy", qty: 1, price: 0.01, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}] }}]
+  }}));
+  eq(r1.sharesById.get("p2").status, "unpaid");
+  eq(r1.allSettled, false);
+
+  var r2 = calculateShares(makeSession({{
+    items: [{{ id: "i1", name: "Snack", qty: 1, price: 10, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}] }}],
+    payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 0.01, method: "Cash", status: "verified" }}]
+  }}));
+  eq(r2.sharesById.get("p2").status, "partial");
+
+  var r3 = calculateShares(makeSession({{
+    items: [{{ id: "i1", name: "Solo", qty: 1, price: 100, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}] }}],
+    payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, method: "GCash", status: "pending" }}]
+  }}));
+  eq(r3.sharesById.get("p2").status, "pending");
+  eq(r3.allSettled, false);
+}});
+
+test("U11 normalize clamps over-claimed qty slots & deduplicates claimers", () => {{
+  var cleaned = normalize(makeSession({{
+    items: [{{
+      id: "i1", name: "Steak", qty: 2, price: 200, splitMode: "qty",
+      claims: [
+        {{ participantId: "p1", slots: 2 }},
+        {{ participantId: "p1", slots: 1 }},
+        {{ participantId: "p2", slots: 3 }}
+      ]
+    }}]
+  }}));
+  var sumSlots = cleaned.items[0].claims.reduce((s, c) => s + c.slots, 0);
+  eq(sumSlots, 2, "total qty slots clamped to item.qty");
+  var res = calculateShares(cleaned);
+  eq(res.sharesById.get("p1").totalOwed, 200);
+  eq(res.sharesById.get("p2").totalOwed, 0);
+}});
+
+test("U12 stripLiveMetadataForOffline strips cloud session & signed QR URLs cleanly", () => {{
+  var live = makeSession({{
+    sessionMode: "cloud-room",
+    liveRoomId: "room-uuid-1",
+    rawRoomCode: "ABC123",
+    ownerUserId: "u1",
+    hostUid: "u1",
+    tayaUid: "u2",
+    myParticipantId: "p1",
+    claimsLocked: true,
+    participants: [{{ id: "p1", name: "Alex", isLibre: false, userId: "u1" }}],
+    tayaWallets: [{{ id: "w1", label: "GCash", accountDetails: "0917", feeTag: "0 FEE", qrStoragePath: "rooms/r1/a.jpg", qrDataUrl: "https://example.com/signed" }}]
+  }});
+  var off = stripLiveMetadataForOffline(live);
+  eq(off.sessionMode, "pass-around");
+  eq(off.liveRoomId, null);
+  eq(off.hostUid, null);
+  eq(off.claimsLocked, false);
+  eq(off.participants[0].userId, null);
+  eq(off.tayaWallets[0].qrStoragePath, null);
+  eq(off.tayaWallets[0].qrDataUrl, "");
+}});
+
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
 test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
   var s = createBlankSession();
@@ -442,6 +513,53 @@ test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> set
   var rSettled = calculateShares(s);
   eq(rSettled.sharesById.get("p2").status, "settled");
   eq(rSettled.allSettled, true);
+}});
+
+test("E02 Realistic 5-person barkada dinner: VAT + SC + Flat Fee + Promo + Libre + never shorts Taya", () => {{
+  var s = makeSession({{
+    title: "Manam BGC Barkada Dinner",
+    taxPercent: 12,
+    serviceChargePercent: 10,
+    flatFee: 75,
+    discountType: "fixed",
+    discountValue: 200,
+    tayaId: "p1",
+    participants: [
+      {{ id: "p1", name: "Alex", isLibre: false }},
+      {{ id: "p2", name: "Sam", isLibre: false }},
+      {{ id: "p3", name: "Bea", isLibre: false }},
+      {{ id: "p4", name: "Carlo", isLibre: false }},
+      {{ id: "p5", name: "Marco (Bday)", isLibre: true }}
+    ],
+    items: [
+      {{ id: "i1", name: "House Crispy Sisig (L)", qty: 1, price: 485, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}, {{ participantId: "p4", slots: 1 }}, {{ participantId: "p5", slots: 1 }}] }},
+      {{ id: "i2", name: "Sinigang Beef Short Rib", qty: 1, price: 695, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}, {{ participantId: "p5", slots: 1 }}] }},
+      {{ id: "i3", name: "Garlic Rice Platter", qty: 5, price: 325, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}, {{ participantId: "p4", slots: 1 }}, {{ participantId: "p5", slots: 1 }}] }},
+      {{ id: "i4", name: "Calamansi Shake", qty: 3, price: 375, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}, {{ participantId: "p4", slots: 1 }}, {{ participantId: "p5", slots: 1 }}] }}
+    ]
+  }});
+  var r = calculateShares(s);
+  eq(r.totalUnclaimedSlots, 0);
+  eq(r.sharesById.get("p5").totalOwed, 0, "birthday celebrant owes 0");
+  var sumShares = r.shares.reduce((sum, x) => sum + x.totalOwed, 0);
+  ok(sumShares + 1e-6 >= r.totals.grandTotal, "Option B rounding must never shortchange Taya");
+  ok(sumShares - r.totals.grandTotal <= 0.04 + 1e-6, "Rounding surplus bounded to at most 0.01 per paying member");
+
+  // Everyone pays exact shares, Bea overpays by 40 then receives verified refund
+  s.payments = [
+    {{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: r.sharesById.get("p2").totalOwed, method: "GCash", status: "verified" }},
+    {{ id: "pay2", fromParticipantId: "p3", kind: "payment", amount: Number((r.sharesById.get("p3").totalOwed + 40).toFixed(2)), method: "Maya", status: "verified" }},
+    {{ id: "pay3", fromParticipantId: "p4", kind: "payment", amount: r.sharesById.get("p4").totalOwed, method: "Cash", status: "verified" }}
+  ];
+  var rOver = calculateShares(s);
+  eq(rOver.sharesById.get("p3").status, "overpaid");
+  eq(rOver.tayaRefundOwed, 40);
+  eq(rOver.allSettled, false);
+
+  s.payments.push({{ id: "pay4", fromParticipantId: "p3", kind: "refund", amount: 40, method: "GCash", status: "verified" }});
+  var rDone = calculateShares(s);
+  eq(rDone.allSettled, true);
+  eq(rDone.tayaLeftToCollect, 0);
 }});
 
 // === C. SECURITY TESTS ===
@@ -651,6 +769,16 @@ asyncTests.push(["F06 runLockedAction blocks concurrent double-submits & unlocks
   try {{ await runLockedAction("err-key", () => Promise.reject(new Error("boom"))); }} catch (e) {{ errCaught = true; }}
   ok(errCaught);
   eq(inFlightActions.has("err-key"), false, "lock released after rejection");
+}}]);
+
+asyncTests.push(["F07 upsertItem propagates item_claims delete error when clearClaims=true", async () => {{
+  mockState.errors = {{ item_claims: "claim delete failed" }};
+  let threw = false;
+  try {{
+    await window.ReceivoCloud.upsertItem("r1", {{ id: "11111111-1111-1111-1111-111111111111", name: "Pizza", qty: 1, price: 200, splitMode: "qty" }}, true);
+  }} catch (e) {{ threw = true; }}
+  ok(threw, "upsertItem MUST reject if clearing invalidated claims fails");
+  mockState.errors = {{}};
 }}]);
 
 (async () => {{

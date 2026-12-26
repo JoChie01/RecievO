@@ -16,7 +16,7 @@ ReceivO is a zero-build thermal-receipt web app for friend groups (*barkadas*) t
 - **Thermal Receipt UX & Settlement:**
   - 4-stage flow: **Lobby → Taya Roulette → Receipt & Wallets → Claim & Settle**.
   - Multi-wallet support (GCash, Maya, SeaBank, GoTyme, BPI, etc.) with private QR image storage and 1-hour signed URLs.
-  - Exportable high-DPI thermal receipt PNG (Web Share API + download fallback), copyable text summary, and JSON backup/restore.
+  - Exportable high-DPI thermal receipt PNG (Web Share API + download fallback), copyable text summary, local receipt history restore, and JSON backup export.
 
 ## Tech Stack
 
@@ -40,6 +40,7 @@ ReceivO is a zero-build thermal-receipt web app for friend groups (*barkadas*) t
 | `supabase/schema.sql` | Canonical PostgreSQL schema, RLS policies, indexes, and atomic RPC functions |
 | `supabase/migration_v2_1.sql` | Incremental migration from v2.0 to v2.1 (refunds, host controls, expiry enforcement) |
 | `supabase/migration_v2_2.sql` | Incremental migration from v2.1 to v2.2 (atomic split/claim RPCs, caps, `delete-account` support) |
+| `supabase/migration_v2_3.sql` | Incremental pre-launch hardening from v2.2 to v2.3 (Taya handoff with payments, expired-room claim lock, atomic qty-drop claim reset) |
 | `supabase/functions/purge-expired-rooms/` | Scheduled Edge Function wiping expired (>30d) rooms, Storage QR folders, and stale anonymous users |
 | `supabase/functions/delete-account/` | Authenticated self-service account, room, and Storage QR wipe endpoint |
 | `math.test.mjs` | Node.js unit test suite covering 16 core math, refund, and XSS sanitization scenarios |
@@ -78,7 +79,7 @@ GitHub Actions automatically runs both suites on every push and pull request via
 
 To connect your own Supabase project:
 
-1. **Apply Database Schema:** Run `supabase/schema.sql` in the Supabase SQL Editor (or apply `migration_v2_1.sql` followed by `migration_v2_2.sql` on an existing v2.0 database).
+1. **Apply Database Schema:** Run `supabase/schema.sql` in the Supabase SQL Editor (or apply `migration_v2_1.sql`, `migration_v2_2.sql`, and `migration_v2_3.sql` sequentially on an existing v2.0 database).
 2. **Update Client Config & CSP:**
    - Update `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `config.js`.
    - Update the Supabase project origin inside `vercel.json`'s `Content-Security-Policy` (`img-src` and `connect-src`).

@@ -36,7 +36,7 @@ All monetary calculations live in the pure math block of `app.js` (`roundUpCenta
 
 ## 3. Database, RLS & Security Model
 
-The Supabase PostgreSQL 17 backend (`supabase/schema.sql`, `migration_v2_1.sql`, `migration_v2_2.sql`) enforces defense-in-depth:
+The Supabase PostgreSQL 17 backend (`supabase/schema.sql`, `migration_v2_1.sql`, `migration_v2_2.sql`, `migration_v2_3.sql`) enforces defense-in-depth:
 
 - **Strict Row Level Security (RLS):** Every table (`rooms`, `participants`, `items`, `item_claims`, `room_wallets`, `payments`, `saved_wallets`) enforces RLS. Expired rooms (`expires_at <= now()`) are blocked consistently across SELECT, INSERT, UPDATE, and DELETE policies.
 - **Atomic `SECURITY DEFINER` RPCs:** Concurrency-sensitive operations execute server-side with row locks and validation:
@@ -44,7 +44,7 @@ The Supabase PostgreSQL 17 backend (`supabase/schema.sql`, `migration_v2_1.sql`,
   - `claim_qty_slot`, `toggle_all_shared_claims`, `split_unclaimed_evenly`, `replace_items_with_equal_split`
   - `reassign_taya` (with host confirmation in the UI to prevent accidental handoffs), `host_remove_participant`, `toggle_participant_libre`, `set_claims_locked`
   - `submit_member_payment`, `log_refund`
-- **Abuse & Resource Caps:** Server-side constraints enforce bounds on participants (40), items (150), room wallets (12), saved wallets (12), and active rooms per host (25).
+- **Abuse & Resource Caps:** Server-side constraints enforce bounds on participants (40), items (150), room wallets (10), saved wallets (15), and active rooms per host (25).
 - **Scoped Private QR Storage (`wallet-qrs`):**
   - Strictly isolates `rooms/<roomId>/...` from `users/<uid>/...`.
   - Room deletion wipes only `rooms/<roomId>/...` blobs and never touches a host's personal `users/<uid>/...` saved wallet QR codes.

@@ -1,0 +1,83 @@
+{
+  "description": "Realistic Filipino barkada dinner test fixture (no real PII or real bank accounts) for manual QA verification.",
+  "expectedTotals": {
+    "billSubtotal": 1880.00,
+    "totalTax": 225.60,
+    "totalService": 188.00,
+    "flatFee": 75.00,
+    "discountAmount": 200.00,
+    "grandTotal": 2168.60,
+    "notes": "Marco (Bday) is Libre (owes 0.00); his proportional share redistributes evenly across Alex, Sam, Bea, and Carlo, plus 18.75 flat fee each, rounded up to the nearest 0.01 (Option B)."
+  },
+  "session": {
+    "title": "Manam BGC Barkada Dinner",
+    "taxPercent": 12,
+    "serviceChargePercent": 10,
+    "flatFee": 75,
+    "discountType": "fixed",
+    "discountValue": 200,
+    "participants": [
+      { "id": "p1", "name": "Alex", "isLibre": false, "roleNote": "Host & Taya" },
+      { "id": "p2", "name": "Sam", "isLibre": false },
+      { "id": "p3", "name": "Bea", "isLibre": false },
+      { "id": "p4", "name": "Carlo", "isLibre": false },
+      { "id": "p5", "name": "Marco (Bday)", "isLibre": true, "roleNote": "Treated celebrant" }
+    ],
+    "items": [
+      {
+        "id": "i1",
+        "name": "House Crispy Sisig (L)",
+        "qty": 1,
+        "price": 485.00,
+        "splitMode": "shared",
+        "claims": ["p1", "p2", "p3", "p4", "p5"]
+      },
+      {
+        "id": "i2",
+        "name": "Sinigang Beef Short Rib",
+        "qty": 1,
+        "price": 695.00,
+        "splitMode": "shared",
+        "claims": ["p1", "p2", "p3", "p5"]
+      },
+      {
+        "id": "i3",
+        "name": "Garlic Rice Platter",
+        "qty": 5,
+        "price": 325.00,
+        "splitMode": "qty",
+        "claims": [
+          { "participantId": "p1", "slots": 1 },
+          { "participantId": "p2", "slots": 1 },
+          { "participantId": "p3", "slots": 1 },
+          { "participantId": "p4", "slots": 1 },
+          { "participantId": "p5", "slots": 1 }
+        ]
+      },
+      {
+        "id": "i4",
+        "name": "Calamansi Shake",
+        "qty": 3,
+        "price": 375.00,
+        "splitMode": "qty",
+        "claims": [
+          { "participantId": "p2", "slots": 1 },
+          { "participantId": "p4", "slots": 1 },
+          { "participantId": "p5", "slots": 1 }
+        ]
+      }
+    ],
+    "sampleWallets": [
+      {
+        "label": "GCash (Test)",
+        "accountDetails": "Alex Test · 0900-000-0001",
+        "feeTag": "0 FEE"
+      },
+      {
+        "label": "Maya (Test)",
+        "accountDetails": "Alex Test · 0900-000-0002",
+        "feeTag": "0 FEE"
+      }
+    ]
+  }
+}

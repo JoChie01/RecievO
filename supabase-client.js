@@ -607,7 +607,8 @@
       const { data, error } = await client.from("items").update(row).eq("id", item.id).select().single();
       if (error) throw error;
       if (clearClaims) {
-        await client.from("item_claims").delete().eq("item_id", item.id);
+        const { error: delErr } = await client.from("item_claims").delete().eq("item_id", item.id);
+        if (delErr) throw delErr;
       }
       return data;
     }

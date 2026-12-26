@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#131210">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ReceivO">
+  <title>ReceivO — Barkada Thermal Receipt Splitter</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath fill='%23151514' fill-rule='evenodd' d='M 10 14 Q 10 10 14 10 L 35 10 C 46.5 10 54 17.5 54 27 L 27 54 L 14 54 Q 10 54 10 50 Z M 29 18 A 9 9 0 1 0 29 36 A 9 9 0 1 0 29 18 Z'/%3E%3Cpath stroke='%23ea4c1f' stroke-width='2.2' stroke-linecap='round' d='M 51.5 32.5 L 47 37 M 44 40 L 39.5 44.5 M 36.5 47.5 L 32 52'/%3E%3Cpath fill='%23ea4c1f' d='M 57 30 L 57 53 Q 57 57 53 57 L 30 57 Z'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Launch Splash Screen: Vertical Receipt Tear (v1.3) -->
+  <div id="splashOverlay" class="splash-overlay" role="button" tabindex="0" aria-label="Skip intro animation">
+    <div class="splash-backdrop"></div>
+    <div class="splash-receipt-stage">
+      <div class="splash-half splash-half-left">
+        <div class="splash-zigzag"></div>
+        <div class="splash-half-clip">
+          <div class="splash-art" data-splash-art></div>
+        </div>
+      </div>
+      <div class="splash-half splash-half-right">
+        <div class="splash-zigzag"></div>
+        <div class="splash-half-clip">
+          <div class="splash-art" data-splash-art></div>
+        </div>
+      </div>
+      <div class="splash-rip-line"></div>
+    </div>
+  </div>
+
+  <!-- Top Floating Role Switcher -->
+  <header class="role-bar-wrap">
+    <div class="role-bar" id="roleBar">
+      <div class="role-viewer">
+        <span class="role-led" id="roleLed" data-role="empty" aria-hidden="true"></span>
+        <label class="role-label" id="roleLabel" for="viewerSelect">Viewing as</label>
+        <div class="role-select-wrap" id="roleSelectWrap">
+          <select id="viewerSelect" class="role-select" aria-label="Viewing as participant">
+            <option value="">No squad yet</option>
+          </select>
+          <svg class="role-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <span id="liveSeatBadge" class="live-seat-badge" hidden></span>
+        <span id="liveStatusPill" class="live-status-pill" data-state="connected" hidden>
+          <span class="live-status-dot" aria-hidden="true"></span>
+          <span id="liveStatusText">Live</span>
+        </span>
+      </div>
+      <div class="role-utilities">
+        <button type="button" id="goLiveTopBtn" class="go-live-pill" aria-label="Go Live and invite friends">
+          <span class="go-live-dot" aria-hidden="true"></span>
+          <span>Go Live</span>
+        </button>
+        <button type="button" id="inviteRoomBtn" class="go-live-pill is-live-invite" aria-label="Show Live Room Invite Ticket" hidden>
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="4.5" height="4.5" rx="0.8" stroke="currentColor" stroke-width="1.4"/>
+            <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.8" stroke="currentColor" stroke-width="1.4"/>
+            <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.8" stroke="currentColor" stroke-width="1.4"/>
+            <path d="M9.5 10H11.5V12H9.5M12 12H14V14H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          </svg>
+          <span>Invite</span>
+        </button>
+        <button type="button" id="billsBtn" class="icon-btn" aria-label="My Tabs and Saved Receipts" title="My Tabs &amp; Saved Bills">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M5.2 4.2H14.8V16.5L13 15.3L11.2 16.5L9.4 15.3L7.6 16.5L5.2 15.3V4.2Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
+            <path d="M7.6 7.8H12.4M7.6 10.8H11" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" id="replaySplashTopBtn" class="icon-btn" aria-label="Replay intro animation" title="Replay intro">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M7.4 6.2L14.2 10L7.4 13.8V6.2Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button type="button" id="muteBtn" class="icon-btn" aria-label="Mute sound effects" aria-pressed="false" title="Toggle sound">
+          <svg class="icon-sound-on" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3.5 7.5H6.8L11 4V16L6.8 12.5H3.5V7.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M14 7.2C14.9 8.1 15.4 9 15.4 10C15.4 11 14.9 11.9 14 12.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M16.2 5.2C17.6 6.5 18.3 8.1 18.3 10C18.3 11.9 17.6 13.5 16.2 14.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <svg class="icon-sound-off" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3.5 7.5H6.8L11 4V16L6.8 12.5H3.5V7.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M14 7.5L18 12.5M18 7.5L14 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button type="button" id="resetBtn" class="icon-btn" aria-label="Reset session to blank" title="Reset session">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M4.2 10A5.8 5.8 0 1 1 5.9 14.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M4.2 6.2V10.2H8.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Non-blocking Toast Banner -->
+  <div class="toast-region" aria-live="polite" aria-atomic="true">
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+
+  <!-- Desk & Thermal Receipt Viewport -->
+  <div class="desk">
+    <div class="receipt-stage">
+      <!-- Floating Distressed Rubber Stamp -->
+      <div class="stamp-anchor">
+        <div id="rubberStamp" class="rubber-stamp" data-tone="cyan" aria-live="polite">
+          <span class="stamp-main" id="rubberStampText">LOBBY READY</span>
+          <span class="stamp-sub" id="rubberStampSub">ADD SQUAD</span>
+        </div>
+      </div>
+
+      <!-- Receipt Viewport -->
+      <main class="receipt-viewport" id="receiptViewport">
+        <article class="receipt-paper" id="receiptPaper">
+          <div class="receipt-zigzag" aria-hidden="true"></div>
+
+          <!-- Thermal Receipt Brand Header -->
+          <div id="webviewBannerMount"></div>
+          <div class="receipt-brand">
+            <div class="brand-lockup">
+              <svg class="brand-monogram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <path class="m-body" fill="#151514" fill-rule="evenodd" d="M 10 14 Q 10 10 14 10 L 35 10 C 46.5 10 54 17.5 54 27 L 27 54 L 14 54 Q 10 54 10 50 Z M 29 18 A 9 9 0 1 0 29 36 A 9 9 0 1 0 29 18 Z" />
+                <path class="m-perf" stroke="#ea4c1f" stroke-width="2.2" stroke-linecap="round" d="M 51.5 32.5 L 47 37 M 44 40 L 39.5 44.5 M 36.5 47.5 L 32 52" />
+                <path class="m-stub" fill="#ea4c1f" d="M 57 30 L 57 53 Q 57 57 53 57 L 30 57 Z" />
+              </svg>
+              <span class="brand-wordmark">RECEIVO</span>
+            </div>
+            <div class="brand-meta">
+              <span class="room-code" id="receiptRoomCode">#RCV-842</span>
+              <span class="receipt-date" id="receiptDate"></span>
+            </div>
+          </div>
+
+          <hr class="receipt-rule">
+
+          <!-- Active Stage Mount -->
+          <div id="stageContent" class="stage-content"></div>
+
+          <!-- Thermal Receipt Barcode Footer -->
+          <div class="receipt-footer">
+            <hr class="receipt-rule" aria-hidden="true">
+            <svg class="receipt-footer-barcode" viewBox="0 0 216 40" fill="currentColor" aria-hidden="true">
+              <rect x="0" y="0" width="3" height="40"/><rect x="6" y="0" width="2" height="40"/>
+              <rect x="11" y="0" width="5" height="40"/><rect x="20" y="0" width="2" height="40"/>
+              <rect x="25" y="0" width="4" height="40"/><rect x="33" y="0" width="2" height="40"/>
+              <rect x="39" y="0" width="6" height="40"/><rect x="49" y="0" width="2" height="40"/>
+              <rect x="54" y="0" width="3" height="40"/><rect x="61" y="0" width="5" height="40"/>
+              <rect x="70" y="0" width="2" height="40"/><rect x="76" y="0" width="4" height="40"/>
+              <rect x="84" y="0" width="3" height="40"/><rect x="91" y="0" width="5" height="40"/>
+              <rect x="100" y="0" width="2" height="40"/><rect x="106" y="0" width="4" height="40"/>
+              <rect x="114" y="0" width="2" height="40"/><rect x="120" y="0" width="6" height="40"/>
+              <rect x="130" y="0" width="2" height="40"/><rect x="136" y="0" width="4" height="40"/>
+              <rect x="144" y="0" width="2" height="40"/><rect x="150" y="0" width="5" height="40"/>
+              <rect x="159" y="0" width="3" height="40"/><rect x="166" y="0" width="5" height="40"/>
+              <rect x="175" y="0" width="2" height="40"/><rect x="181" y="0" width="4" height="40"/>
+              <rect x="189" y="0" width="2" height="40"/><rect x="195" y="0" width="6" height="40"/>
+              <rect x="205" y="0" width="2" height="40"/><rect x="211" y="0" width="5" height="40"/>
+            </svg>
+            <p class="receipt-footer-cue">SWIPE TO TEAR OR USE DOCK &middot; <span id="receiptFooterCode">#RCV-842</span></p>
+            <p class="receipt-legal-links"><a href="./privacy.html" target="_blank" rel="noopener">Privacy</a> &middot; <a href="./terms.html" target="_blank" rel="noopener">Terms</a></p>
+          </div>
+        </article>
+      </main>
+    </div>
+  </div>
+
+  <!-- Detached 3D Receipt Tear Layer -->
+  <div id="tearCloneLayer" class="tear-clone-layer" aria-hidden="true"></div>
+
+  <!-- Layer 1 (Behind Paper): Vintage Cream Back Hood & Dark Paper Throat -->
+  <div class="printer-slot-back-wrap" aria-hidden="true">
+    <div id="printerSlotBack" class="printer-slot-back">
+      <div class="printer-slot-throat"></div>
+    </div>
+  </div>
+
+  <!-- Layer 2 (In Front of Paper): Serrated Shredder Blade + Pinned RCV-85S Dock -->
+  <footer class="printer-dock-wrap">
+    <div class="printer-dock" id="printerDock">
+      <div class="printer-tearer-bar" id="printerTearerBar" aria-hidden="true">
+        <div class="printer-tearer-teeth"></div>
+      </div>
+
+      <div class="dock-inner">
+      <div class="dock-top">
+        <div class="dock-status-group">
+          <span class="dock-model" aria-hidden="true">RCV-85S</span>
+          <p class="dock-status" id="dockStatus" aria-live="polite">Add 2+ friends to start</p>
+        </div>
+        <button type="button" id="dockActionBtn" class="dock-action-btn" disabled>
+          <span class="dock-action-label" id="dockActionLabel">Next &rarr;</span>
+        </button>
+      </div>
+
+      <nav class="dock-nav" id="dockNav" role="tablist" aria-label="Receipt workflow stages">
+        <button type="button" class="dock-tab" role="tab" data-stage="lobby" aria-selected="true" aria-label="Lobby">
+          <svg class="dock-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="7.5" cy="7" r="2.6" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M2.8 15.6C3.2 13 5.1 11.6 7.5 11.6C9.9 11.6 11.8 13 12.2 15.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            <circle cx="13.8" cy="7.8" r="2" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M13.5 11.8C15.3 12 16.8 13.2 17.2 15.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="dock-tab-label">Lobby</span>
+        </button>
+
+        <button type="button" class="dock-tab" role="tab" data-stage="roulette" aria-selected="false" aria-label="Roulette">
+          <svg class="dock-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.6"/>
+            <circle cx="10" cy="10" r="1.8" fill="currentColor"/>
+            <path d="M10 3.2V6.2M10 13.8V16.8M3.2 10H6.2M13.8 10H16.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span class="dock-tab-label">Roulette</span>
+        </button>
+
+        <button type="button" class="dock-tab" role="tab" data-stage="taya-entry" aria-selected="false" aria-label="Encode">
+          <svg class="dock-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M4.5 3.5H15.5V16.5L13.3 15.1L11.1 16.5L8.9 15.1L6.7 16.5L4.5 15.1V3.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M7.5 7.5H12.5M7.5 10.7H12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="dock-tab-label">Encode</span>
+        </button>
+
+        <button type="button" class="dock-tab" role="tab" data-stage="claiming-settle" aria-selected="false" aria-label="Settle">
+          <svg class="dock-tab-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M7.1 10.2L9.1 12.2L13.2 7.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="dock-tab-label">Settle</span>
+        </button>
+      </nav>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Native Dialogs: Saved Bills Archive & Tap-to-Zoom QR -->
+  <dialog id="billsDialog" class="thermal-dialog" aria-labelledby="billsDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="billsDialogTitle" class="dialog-title">Saved Receipts</h2>
+          <p class="dialog-sub">Keep past barkada bills or start round 2 with the same squad.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="billsDialog" aria-label="Close saved receipts">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="billsDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
+  <dialog id="qrDialog" class="thermal-dialog qr-dialog" aria-labelledby="qrDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="qrDialogTitle" class="dialog-title">Scan to Pay</h2>
+          <p id="qrDialogSub" class="dialog-sub"></p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="qrDialog" aria-label="Close QR preview">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="qrDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
+  <dialog id="copyFallbackDialog" class="thermal-dialog" aria-labelledby="copyFallbackTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="copyFallbackTitle" class="dialog-title">Copy Text Manually</h2>
+          <p class="dialog-sub">Select and copy the text below to paste into your group chat.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="copyFallbackDialog" aria-label="Close copy dialog">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <textarea id="copyFallbackTextarea" class="copy-fallback-textarea" readonly rows="8" aria-label="Copyable receipt text"></textarea>
+        <button type="button" id="copyFallbackSelectBtn" class="btn-primary">Select All</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- v2.0 Slice 8: Thermal Host Auth Sheet (Go Live) -->
+  <dialog id="authDialog" class="thermal-dialog" aria-labelledby="authDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="authDialogTitle" class="dialog-title">Go Live as Host</h2>
+          <p id="authDialogSub" class="dialog-sub">Only the Host signs in. Friends scan your QR with zero login.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="authDialog" aria-label="Close host sign-in">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="authDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
+  <!-- v2.0 Slice 8-10: Live Room Invite Ticket & Host Room Controls -->
+  <dialog id="inviteDialog" class="thermal-dialog" aria-labelledby="inviteDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="inviteDialogTitle" class="dialog-title">Live Room Invite Ticket</h2>
+          <p id="inviteDialogSub" class="dialog-sub">Friends scan to claim their seat — zero sign-up required.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="inviteDialog" aria-label="Close invite ticket">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="inviteDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
+  <script src="config.js" defer></script>
+  <script src="qr-svg.js" defer></script>
+  <script src="supabase-client.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -297,4 +297,79 @@ function makeSession(overrides = {}) {
   assert.equal(ctxCfg.sanitizeDataImageUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
 }
 
-console.log("ALL 16 RECEIVO v2.2 MATH & SECURITY SCENARIOS PASSED!");
+// 17. Exact ₱0.01 share is unpaid (not muted), and ₱0.01 paid is partial
+{
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false },
+      { id: "p3", name: "Jamie", isLibre: false }
+    ],
+    items: [{ id: "i1", name: "Candy", qty: 1, price: 0.01, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }, { participantId: "p3", slots: 1 }] }]
+  });
+  const rUnpaid = calculateShares(s);
+  assert.equal(rUnpaid.sharesById.get("p2").totalOwed, 0.01);
+  assert.equal(rUnpaid.sharesById.get("p2").status, "unpaid");
+  assert.equal(rUnpaid.allSettled, false);
+
+  const sPartial = makeSession({
+    items: [{ id: "i1", name: "Snack", qty: 1, price: 10, splitMode: "qty", claims: [{ participantId: "p2", slots: 1 }] }],
+    payments: [{ id: "pay1", fromParticipantId: "p2", amount: 0.01, method: "Cash", status: "verified" }]
+  });
+  const rPartial = calculateShares(sPartial);
+  assert.equal(rPartial.sharesById.get("p2").status, "partial");
+}
+
+// 18. Pending payment when totalOwed is 0 (or after settled) remains visible as pending
+{
+  const sZero = makeSession({
+    items: [{ id: "i1", name: "Solo", qty: 1, price: 100, splitMode: "qty", claims: [{ participantId: "p1", slots: 1 }] }],
+    payments: [{ id: "pay1", fromParticipantId: "p2", amount: 50, method: "GCash", status: "pending" }]
+  });
+  const rZero = calculateShares(sZero);
+  assert.equal(rZero.sharesById.get("p2").status, "pending");
+  assert.equal(rZero.allSettled, false);
+
+  const sDup = makeSession({
+    items: [{ id: "i1", name: "Dish", qty: 1, price: 100, splitMode: "qty", claims: [{ participantId: "p2", slots: 1 }] }],
+    payments: [
+      { id: "pay1", fromParticipantId: "p2", amount: 100, method: "GCash", status: "verified" },
+      { id: "pay2", fromParticipantId: "p2", amount: 100, method: "GCash", status: "pending" }
+    ]
+  });
+  const rDup = calculateShares(sDup);
+  assert.equal(rDup.sharesById.get("p2").status, "pending");
+  assert.equal(rDup.allSettled, false);
+}
+
+// 19. normalize() clamps over-claimed qty slots and deduplicates duplicate claimers
+{
+  const normStart = src.indexOf("function makeId(");
+  const normEnd = src.indexOf("let state = normalize(");
+  assert.ok(normStart !== -1 && normEnd > normStart, "Could not locate normalize block");
+  const ctxNorm = vm.createContext({
+    URL,
+    window: { ReceivoCloud: { getSignedQrOriginPrefix: () => "" } },
+    STAGES: ["lobby", "roulette", "taya-entry", "claiming-settle"],
+    generateRoomCode: () => "RCV-TEST",
+    sanitizeDataImageUrl: () => ""
+  });
+  vm.runInContext(src.slice(normStart, normEnd), ctxNorm);
+  const cleaned = ctxNorm.normalize(makeSession({
+    items: [{
+      id: "i1", name: "Steak", qty: 2, price: 200, splitMode: "qty",
+      claims: [
+        { participantId: "p1", slots: 2 },
+        { participantId: "p1", slots: 1 },
+        { participantId: "p2", slots: 3 }
+      ]
+    }]
+  }));
+  const totalSlots = cleaned.items[0].claims.reduce((acc, c) => acc + c.slots, 0);
+  assert.equal(totalSlots, 2);
+  const res = calculateShares(cleaned);
+  assert.equal(res.sharesById.get("p1").totalOwed, 200);
+  assert.equal(res.sharesById.get("p2").totalOwed, 0);
+}
+
+console.log("ALL 19 RECEIVO v2.3 MATH & SECURITY SCENARIOS PASSED!");

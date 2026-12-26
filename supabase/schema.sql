@@ -294,6 +294,30 @@ begin
 end; $$;
 create trigger items_enforce_cap before insert on public.items for each row execute function private.enforce_items_cap();
 
+create or replace function private.items_cleanup_invalid_claims_after_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_claimed_total integer;
+begin
+  if new.split_mode is distinct from old.split_mode then
+    delete from public.item_claims where item_id = new.id;
+  elsif new.split_mode = 'qty' and new.qty < old.qty then
+    select coalesce(sum(slots), 0) into v_claimed_total
+      from public.item_claims
+     where item_id = new.id;
+    if v_claimed_total > new.qty then
+      delete from public.item_claims where item_id = new.id;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+create trigger items_cleanup_invalid_claims_after_update after update on public.items for each row execute function private.items_cleanup_invalid_claims_after_update();
+
 create or replace function private.enforce_room_wallets_cap()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare v_count integer;
@@ -387,7 +411,10 @@ stable
 security definer
 set search_path = ''
 as $$
-  select coalesce((select claims_locked from public.rooms where id = p_room_id), false);
+  select coalesce(
+    (select (claims_locked or expires_at <= now()) from public.rooms where id = p_room_id),
+    true
+  );
 $$;
 
 create or replace function private.is_room_member(p_room_id uuid)
@@ -943,6 +970,7 @@ declare
   v_title text;
   v_step text;
   v_discount_type text;
+  v_discount_val numeric(12,2);
   v_host_local_id text;
   v_host_name text;
   v_taya_local_id text;
@@ -953,8 +981,13 @@ declare
   v_new_pid uuid; v_new_iid uuid; v_new_wid uuid;
   v_host_pid uuid := null; v_taya_pid uuid := null; v_taya_uid uuid := null; v_selected_wid uuid := null;
   v_idx integer := 0;
+  v_item_mode text;
+  v_item_qty integer;
+  v_remaining_qty integer;
+  v_claim_slots integer;
   v_pay_kind text;
   v_pay_status text;
+  v_payer_count integer := 0;
 begin
   if v_uid is null or not private.is_permanent_user() then
     raise exception 'Only signed-in permanent hosts can create live rooms';
@@ -966,6 +999,10 @@ begin
   if v_step not in ('lobby', 'roulette', 'taya-entry', 'claiming-settle') then v_step := 'lobby'; end if;
   v_discount_type := coalesce(p_payload->>'discountType', 'fixed');
   if v_discount_type not in ('fixed', 'percent') then v_discount_type := 'fixed'; end if;
+  v_discount_val := greatest(0, coalesce((p_payload->>'discountValue')::numeric, 0));
+  if v_discount_type = 'percent' then
+    v_discount_val := least(100, v_discount_val);
+  end if;
 
   insert into public.rooms (room_code, host_uid, title, current_step, tax_percent, service_charge_percent, flat_fee, discount_type, discount_value)
   values (
@@ -974,7 +1011,7 @@ begin
     least(100, greatest(0, coalesce((p_payload->>'serviceChargePercent')::numeric, 0))),
     greatest(0, coalesce((p_payload->>'flatFee')::numeric, 0)),
     v_discount_type,
-    greatest(0, coalesce((p_payload->>'discountValue')::numeric, 0))
+    v_discount_val
   ) returning id into v_room_id;
 
   v_host_local_id := p_payload->>'hostParticipantLocalId';
@@ -1020,21 +1057,40 @@ begin
     end if;
   end if;
 
+  select count(*) into v_payer_count from public.participants where room_id = v_room_id and is_libre = false;
+  if v_payer_count = 0 and v_host_pid is not null then
+    update public.participants set is_libre = false where id = v_host_pid;
+  end if;
+
   v_idx := 0;
   for v_it in select * from jsonb_array_elements(coalesce(p_payload->'items', '[]'::jsonb)) loop
     v_idx := v_idx + 1;
+    v_item_mode := case when (v_it->>'splitMode') = 'shared' then 'shared' else 'qty' end;
+    v_item_qty := case when v_item_mode = 'shared' then 1 else greatest(1, coalesce((v_it->>'qty')::integer, 1)) end;
+    v_remaining_qty := v_item_qty;
+
     insert into public.items (room_id, name, qty, price, split_mode, sort_order)
     values (
       v_room_id, left(coalesce(nullif(trim(v_it->>'name'), ''), 'Item'), 80),
-      case when (v_it->>'splitMode') = 'shared' then 1 else greatest(1, coalesce((v_it->>'qty')::integer, 1)) end,
+      v_item_qty,
       greatest(0, coalesce((v_it->>'price')::numeric, 0)),
-      case when (v_it->>'splitMode') = 'shared' then 'shared' else 'qty' end, v_idx
+      v_item_mode, v_idx
     ) returning id into v_new_iid;
     for v_cl in select * from jsonb_array_elements(coalesce(v_it->'claims', '[]'::jsonb)) loop
       if (v_p_map ? (v_cl->>'participantId')) and coalesce((v_cl->>'slots')::integer, 0) > 0 then
-        insert into public.item_claims (room_id, item_id, participant_id, slots, claimed_by_user_id)
-        values (v_room_id, v_new_iid, (v_p_map->>(v_cl->>'participantId'))::uuid, greatest(1, (v_cl->>'slots')::integer), v_uid)
-        on conflict (item_id, participant_id) do nothing;
+        if v_item_mode = 'shared' then
+          insert into public.item_claims (room_id, item_id, participant_id, slots, claimed_by_user_id)
+          values (v_room_id, v_new_iid, (v_p_map->>(v_cl->>'participantId'))::uuid, 1, v_uid)
+          on conflict (item_id, participant_id) do nothing;
+        elsif v_remaining_qty > 0 then
+          v_claim_slots := least(v_remaining_qty, greatest(1, (v_cl->>'slots')::integer));
+          insert into public.item_claims (room_id, item_id, participant_id, slots, claimed_by_user_id)
+          values (v_room_id, v_new_iid, (v_p_map->>(v_cl->>'participantId'))::uuid, v_claim_slots, v_uid)
+          on conflict (item_id, participant_id) do nothing;
+          if found then
+            v_remaining_qty := v_remaining_qty - v_claim_slots;
+          end if;
+        end if;
       end if;
     end loop;
   end loop;
@@ -1114,7 +1170,7 @@ begin
   if v_uid is null or not private.is_room_host(p_room_id) then
     return jsonb_build_object('ok', false, 'reason', 'forbidden');
   end if;
-  select id, taya_participant_id into v_room from public.rooms where id = p_room_id for update;
+  select id, taya_participant_id into v_room from public.rooms where id = p_room_id and expires_at > now() for update;
   if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
 
   select id, user_id into v_part from public.participants where id = p_participant_id and room_id = p_room_id for update;
@@ -1142,13 +1198,16 @@ set search_path = ''
 as $$
 declare
   v_uid uuid := (select auth.uid());
+  v_room record;
   v_part record;
+  v_is_same_taya boolean;
   v_payment_count integer;
 begin
   if v_uid is null then return jsonb_build_object('ok', false, 'reason', 'unauthenticated'); end if;
   if not private.is_room_taya_or_host(p_room_id) then return jsonb_build_object('ok', false, 'reason', 'forbidden'); end if;
 
-  perform 1 from public.rooms where id = p_room_id and expires_at > now() for update;
+  select id, taya_participant_id into v_room
+    from public.rooms where id = p_room_id and expires_at > now() for update;
   if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
 
   select id, user_id, is_libre into v_part
@@ -1157,15 +1216,19 @@ begin
   if not found then return jsonb_build_object('ok', false, 'reason', 'participant_not_found'); end if;
   if v_part.is_libre then return jsonb_build_object('ok', false, 'reason', 'libre_cannot_be_taya'); end if;
 
-  select count(*) into v_payment_count
-    from public.payments
-   where room_id = p_room_id and status in ('pending', 'verified');
-  if v_payment_count > 0 and not p_clear_payments then
-    return jsonb_build_object('ok', false, 'reason', 'payments_exist', 'paymentCount', v_payment_count);
-  end if;
+  v_is_same_taya := (v_room.taya_participant_id is not null and v_room.taya_participant_id = v_part.id);
 
-  if p_clear_payments then
-    delete from public.payments where room_id = p_room_id;
+  if not v_is_same_taya then
+    select count(*) into v_payment_count
+      from public.payments
+     where room_id = p_room_id and status in ('pending', 'verified');
+    if v_payment_count > 0 and not p_clear_payments then
+      return jsonb_build_object('ok', false, 'reason', 'payments_exist', 'paymentCount', v_payment_count);
+    end if;
+
+    if p_clear_payments then
+      delete from public.payments where room_id = p_room_id;
+    end if;
   end if;
 
   update public.rooms
@@ -1248,6 +1311,7 @@ declare
   v_uid uuid := (select auth.uid());
   v_room record;
   v_part record;
+  v_other_payers integer;
   v_payment_count integer;
 begin
   if v_uid is null or not private.is_room_host(p_room_id) then
@@ -1255,14 +1319,23 @@ begin
   end if;
 
   select id, taya_participant_id into v_room
-    from public.rooms where id = p_room_id for update;
+    from public.rooms where id = p_room_id and expires_at > now() for update;
   if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
 
-  select id, user_id into v_part
+  select id, user_id, is_libre into v_part
     from public.participants where id = p_participant_id and room_id = p_room_id for update;
   if not found then return jsonb_build_object('ok', false, 'reason', 'participant_not_found'); end if;
   if v_part.user_id = v_uid then
     return jsonb_build_object('ok', false, 'reason', 'cannot_remove_host_seat');
+  end if;
+
+  if not v_part.is_libre then
+    select count(*) into v_other_payers
+      from public.participants
+     where room_id = p_room_id and is_libre = false and id <> v_part.id;
+    if v_other_payers < 1 then
+      return jsonb_build_object('ok', false, 'reason', 'min_one_payer');
+    end if;
   end if;
 
   if v_room.taya_participant_id = v_part.id then

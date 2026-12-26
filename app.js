@@ -633,15 +633,15 @@ function calculateShares(session) {
       entry.status = "host";
     } else if (entry.isLibre) {
       entry.status = "libre";
-    } else if (entry.totalOwed <= 0.01 && entry.verifiedPaid <= 0.01) {
+    } else if (entry.totalOwed < 0.01 && entry.verifiedPaid < 0.01 && entry.pendingPaid < 0.01) {
       entry.status = "muted";
     } else if (entry.overpaid >= 0.01) {
       entry.status = "overpaid";
-    } else if (entry.remaining < 0.01) {
+    } else if (entry.remaining < 0.01 && entry.pendingPaid < 0.01) {
       entry.status = "settled";
-    } else if (entry.pendingPaid > 0.01) {
+    } else if (entry.pendingPaid >= 0.01) {
       entry.status = "pending";
-    } else if (entry.verifiedPaid > 0.01) {
+    } else if (entry.verifiedPaid >= 0.01) {
       entry.status = "partial";
     } else {
       entry.status = "unpaid";
@@ -775,7 +775,23 @@ function normalize(session) {
     if (!Array.isArray(item.claims)) {
       item.claims = [];
     } else {
-      item.claims = item.claims.filter((c) => validIds.has(c.participantId) && Number(c.slots) > 0);
+      const seenClaimers = new Set();
+      let remainingQty = item.qty;
+      const cleanClaims = [];
+      for (const c of item.claims) {
+        if (!c || !validIds.has(c.participantId) || seenClaimers.has(c.participantId)) continue;
+        const rawSlots = Math.floor(Number(c.slots) || 0);
+        if (rawSlots <= 0) continue;
+        seenClaimers.add(c.participantId);
+        if (item.splitMode === "shared") {
+          cleanClaims.push({ ...c, slots: 1 });
+        } else if (remainingQty > 0) {
+          const clampedSlots = Math.min(rawSlots, remainingQty);
+          remainingQty -= clampedSlots;
+          cleanClaims.push({ ...c, slots: clampedSlots });
+        }
+      }
+      item.claims = cleanClaims;
     }
   });
   session.payments = session.payments.filter((pay) => validIds.has(pay.fromParticipantId));
@@ -1426,16 +1442,18 @@ function handleToggleLibre(participantId) {
 
   if (target.isLibre) {
     if (isLiveMode()) {
-      window.ReceivoCloud.toggleParticipantLibre(state.liveRoomId, target.id, false, false)
-        .then((res) => {
-          if (!res || !res.ok) {
-            showToast("Could not update Libre.", "warn");
-            return;
-          }
-          showToast(`${target.name} is back in the paying squad.`);
-          return refreshLiveRoomSilently();
-        })
-        .catch((err) => showToast(err.message || "Could not update Libre.", "warn"));
+      runLockedAction(`libre-${target.id}`, () =>
+        window.ReceivoCloud.toggleParticipantLibre(state.liveRoomId, target.id, false, false)
+          .then((res) => {
+            if (!res || !res.ok) {
+              showToast("Could not update Libre.", "warn");
+              return;
+            }
+            showToast(`${target.name} is back in the paying squad.`);
+            return refreshLiveRoomSilently();
+          })
+          .catch((err) => showToast(err.message || "Could not update Libre.", "warn"))
+      );
       return;
     }
     target.isLibre = false;
@@ -1458,7 +1476,7 @@ function handleToggleLibre(participantId) {
 
   const applyLibre = () => {
     if (isLiveMode()) {
-      (async () => {
+      runLockedAction(`libre-${target.id}`, async () => {
         try {
           const res = await window.ReceivoCloud.toggleParticipantLibre(
             state.liveRoomId,
@@ -1484,7 +1502,7 @@ function handleToggleLibre(participantId) {
         } catch (err) {
           showToast(err.message || "Could not update Libre.", "warn");
         }
-      })();
+      });
       return;
     }
 
@@ -1543,23 +1561,29 @@ function handleRemoveParticipant(participantId) {
     `Remove ${target.name}? Their claims${wasTayaTarget && hasActivePayments ? " and all room payments" : " and payments"} will be cleared. Tap again to confirm.`,
     () => {
       if (isLiveMode()) {
-        window.ReceivoCloud.hostRemoveParticipant(
-          state.liveRoomId,
-          target.id,
-          Boolean(wasTayaTarget && hasActivePayments)
-        )
-          .then((res) => {
-            if (!res || !res.ok) {
-              const msg = res && res.reason === "cannot_remove_host_seat"
-                ? "Host cannot remove their own seat."
-                : "Could not remove member.";
-              showToast(msg, "warn");
-              return;
-            }
-            showToast(`${target.name} removed from the live room.`);
-            return refreshLiveRoomSilently();
-          })
-          .catch((err) => showToast(err.message || "Could not remove member.", "warn"));
+        runLockedAction(`remove-participant-${target.id}`, () =>
+          window.ReceivoCloud.hostRemoveParticipant(
+            state.liveRoomId,
+            target.id,
+            Boolean(wasTayaTarget && hasActivePayments)
+          )
+            .then((res) => {
+              if (!res || !res.ok) {
+                const msg = res && res.reason === "cannot_remove_host_seat"
+                  ? "Host cannot remove their own seat."
+                  : res && res.reason === "min_one_payer"
+                    ? "At least 1 paying member is required."
+                    : res && res.reason === "payments_exist"
+                      ? "Active payments exist — confirm again to clear payments."
+                      : "Could not remove member.";
+                showToast(msg, "warn");
+                return;
+              }
+              showToast(`${target.name} removed from the live room.`);
+              return refreshLiveRoomSilently();
+            })
+            .catch((err) => showToast(err.message || "Could not remove member.", "warn"))
+        );
         return;
       }
       const wasTaya = target.id === state.tayaId;
@@ -1607,7 +1631,12 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
         .reassignTaya(state.liveRoomId, winner.id, clearPayments)
         .then((res) => {
           if (!res || !res.ok) {
-            showToast("Could not assign Taya in live room.", "warn");
+            const msg = res && res.reason === "payments_exist"
+              ? "Active payments exist. Clear payments to switch to a different Taya."
+              : res && res.reason === "libre_cannot_be_taya"
+                ? "A Libre member cannot be assigned as Taya."
+                : "Could not assign Taya in live room.";
+            showToast(msg, "warn");
             return;
           }
           if (!silent) {
@@ -2423,6 +2452,7 @@ function closeWalletForm() {
   editingWalletId = null;
   walletDraft = createBlankWalletDraft();
   walletFormError = "";
+  saveWalletToProfile = false;
 }
 
 function handleOpenAddWallet() {
@@ -2812,6 +2842,49 @@ function handleVoidPayment(paymentId) {
 
 /* --- Saved Receipts Archive, QR Lightbox & PNG Thermal Export (Batch B) --- */
 
+function stripLiveMetadataForOffline(rawSession) {
+  const snapshot = JSON.parse(JSON.stringify(rawSession));
+  snapshot.sessionMode = "pass-around";
+  snapshot.liveRoomId = null;
+  snapshot.rawRoomCode = null;
+  snapshot.ownerUserId = null;
+  snapshot.hostUid = null;
+  snapshot.tayaUid = null;
+  snapshot.myParticipantId = null;
+  snapshot.claimsLocked = false;
+  if (Array.isArray(snapshot.participants)) {
+    snapshot.participants = snapshot.participants.map((p) => ({
+      id: p.id,
+      name: p.name,
+      isLibre: Boolean(p.isLibre),
+      userId: null
+    }));
+  }
+  if (Array.isArray(snapshot.tayaWallets)) {
+    snapshot.tayaWallets = snapshot.tayaWallets.map((w) => ({
+      id: w.id,
+      label: w.label,
+      accountDetails: w.accountDetails,
+      feeTag: w.feeTag || "",
+      qrStoragePath: null,
+      qrDataUrl: ""
+    }));
+  }
+  return snapshot;
+}
+
+function resetLiveRuntimeState() {
+  unsubscribeLiveRoom();
+  pendingJoinLookup = null;
+  pendingJoinLoading = false;
+  pendingJoinError = "";
+  hostEmergencyEditMode = false;
+  liveConnectionStatus = "connected";
+  liveRefreshQueued = false;
+  liveRenderDeferred = false;
+  lastSyncedRoomStep = null;
+}
+
 function archiveCurrentSession(silent = false) {
   if (state.participants.length === 0 && state.items.length === 0) {
     if (!silent) showToast("Add friends or items first before saving.", "warn");
@@ -2819,10 +2892,7 @@ function archiveCurrentSession(silent = false) {
   }
 
   const calc = calculateShares(state);
-  const snapshot = JSON.parse(JSON.stringify(state));
-  if (Array.isArray(snapshot.tayaWallets)) {
-    snapshot.tayaWallets = snapshot.tayaWallets.map((w) => ({ ...w, qrDataUrl: "" }));
-  }
+  const snapshot = stripLiveMetadataForOffline(state);
   const archive = loadArchive().filter((entry) => entry.id !== state.id);
   archive.unshift({
     id: state.id,
@@ -2842,16 +2912,31 @@ function archiveCurrentSession(silent = false) {
 }
 
 function handleNewBillKeepSquad() {
+  const wasLive = isLiveMode();
   archiveCurrentSession(true);
-  const keptParticipants = state.participants.map((p) => ({
-    id: p.id,
-    name: p.name,
-    isLibre: false,
-    userId: p.userId || null
+  const idMap = new Map();
+  const keptParticipants = state.participants.map((p) => {
+    const nextId = wasLive ? makeId("p") : p.id;
+    idMap.set(p.id, nextId);
+    return {
+      id: nextId,
+      name: p.name,
+      isLibre: false,
+      userId: null
+    };
+  });
+  const mappedTayaId = state.tayaId ? idMap.get(state.tayaId) : null;
+  const keptTayaId = keptParticipants.some((p) => p.id === mappedTayaId) ? mappedTayaId : null;
+  const keptWallets = (state.tayaWallets || []).map((w) => ({
+    id: wasLive ? makeId("w") : w.id,
+    label: w.label,
+    accountDetails: w.accountDetails,
+    feeTag: w.feeTag || "",
+    qrStoragePath: null,
+    qrDataUrl: (w.qrDataUrl && w.qrDataUrl.startsWith("data:image/")) ? w.qrDataUrl : ""
   }));
-  const keptTayaId = keptParticipants.some((p) => p.id === state.tayaId) ? state.tayaId : null;
-  const keptWallets = JSON.parse(JSON.stringify(state.tayaWallets || []));
 
+  resetLiveRuntimeState();
   cancelRouletteSpin();
   cleanupActiveTear();
   clearItemEditing(false);
@@ -2879,6 +2964,7 @@ function handleNewBillKeepSquad() {
 
 function handleNewBlankBill() {
   archiveCurrentSession(true);
+  resetLiveRuntimeState();
   cancelRouletteSpin();
   cleanupActiveTear();
   memberDraft = "";
@@ -2906,6 +2992,7 @@ function handleRestoreArchivedBill(archiveId) {
     archiveCurrentSession(true);
   }
 
+  resetLiveRuntimeState();
   cancelRouletteSpin();
   cleanupActiveTear();
   clearItemEditing(false);
@@ -2915,7 +3002,8 @@ function handleRestoreArchivedBill(archiveId) {
   payRefDraft = "";
   payFormError = "";
 
-  state = normalize({ ...createBlankSession(), ...JSON.parse(JSON.stringify(entry.session)) });
+  const offlineRestored = stripLiveMetadataForOffline(entry.session);
+  state = normalize({ ...createBlankSession(), ...offlineRestored });
   syncUrlRoomCode(state.roomCode);
   closeDialogById("billsDialog");
   SoundFX.playClick();
@@ -3578,16 +3666,18 @@ function handleHostReleaseSeat(participantId) {
   confirmTap(
     `release-seat-${target.id}`,
     `Release ${target.name}'s seat so they can re-claim on another phone? Tap again.`,
-    async () => {
-      try {
-        const res = await SessionStore.adapters.cloud.releaseSeat(state.liveRoomId, target.id);
-        if (!res || !res.ok) throw new Error("Could not release seat.");
-        SoundFX.playClick();
-        showToast(`Released ${target.name}'s seat.`);
-        await refreshLiveRoomSilently();
-      } catch (err) {
-        showToast(err.message || "Could not release seat.", "warn");
-      }
+    () => {
+      runLockedAction(`release-seat-${target.id}`, async () => {
+        try {
+          const res = await SessionStore.adapters.cloud.releaseSeat(state.liveRoomId, target.id);
+          if (!res || !res.ok) throw new Error("Could not release seat.");
+          SoundFX.playClick();
+          showToast(`Released ${target.name}'s seat.`);
+          await refreshLiveRoomSilently();
+        } catch (err) {
+          showToast(err.message || "Could not release seat.", "warn");
+        }
+      });
     }
   );
 }
@@ -3597,36 +3687,40 @@ function handleDeleteLiveRoomAndWipe() {
   confirmTap(
     "delete-live-room",
     "Delete this live room and permanently wipe all room QR images? Tap again.",
-    async () => {
-      try {
-        const roomId = state.liveRoomId;
-        await SessionStore.adapters.cloud.deleteRoomAndWipe(roomId);
-        await loadHostPerks();
-        SoundFX.playClick();
-        leaveLiveRoomToPassAround("Live room deleted and wallet QRs wiped.");
-      } catch (err) {
-        showToast(err.message || "Could not delete room.", "warn");
-      }
+    () => {
+      runLockedAction("delete-live-room", async () => {
+        try {
+          const roomId = state.liveRoomId;
+          await SessionStore.adapters.cloud.deleteRoomAndWipe(roomId);
+          await loadHostPerks();
+          SoundFX.playClick();
+          leaveLiveRoomToPassAround("Live room deleted and wallet QRs wiped.");
+        } catch (err) {
+          showToast(err.message || "Could not delete room.", "warn");
+        }
+      });
     }
   );
 }
 
-async function handleToggleClaimsLocked() {
+function handleToggleClaimsLocked() {
   if (!isLiveMode() || !isViewerTaya()) return;
   if (isLiveWriteBlocked()) {
     showToast("Reconnecting\u2026 please wait.", "warn");
     return;
   }
   const nextLocked = !state.claimsLocked;
-  try {
-    await SessionStore.adapters.cloud.setClaimsLocked(state.liveRoomId, nextLocked);
-    state.claimsLocked = nextLocked;
-    SoundFX.playClick();
-    showToast(nextLocked ? "Claims locked — friends can no longer change items." : "Claims unlocked.");
-    render();
-  } catch (err) {
-    showToast(err.message || "Could not toggle claim lock.", "warn");
-  }
+  runLockedAction("toggle-claims-locked", async () => {
+    try {
+      await SessionStore.adapters.cloud.setClaimsLocked(state.liveRoomId, nextLocked);
+      state.claimsLocked = nextLocked;
+      SoundFX.playClick();
+      showToast(nextLocked ? "Claims locked — friends can no longer change items." : "Claims unlocked.");
+      render();
+    } catch (err) {
+      showToast(err.message || "Could not toggle claim lock.", "warn");
+    }
+  });
 }
 
 async function handleGuestSaveWithGoogle() {
@@ -7748,6 +7842,12 @@ async function bootstrapHybridApp() {
   if (!SessionStore.isCloudConfigured() || !window.ReceivoCloud) return;
 
   const urlParams = new URLSearchParams(window.location.search);
+  const hashParams = new URLSearchParams((window.location.hash || "").replace(/^#/, ""));
+  const oauthErrorDesc = urlParams.get("error_description") || hashParams.get("error_description") || urlParams.get("error") || hashParams.get("error");
+  if (oauthErrorDesc) {
+    setPendingGoLiveFlag(false);
+    showToast("Sign-in cancelled or failed. Try again or use Email Code.", "warn", 4500);
+  }
   const liveCodeFromUrl = readLiveRoomCodeFromUrl();
   const hasAuthHash = Boolean(window.location.hash && /(access_token|refresh_token|type=magiclink|type=recovery|error=)/i.test(window.location.hash));
   const hasAuthCodeParam = urlParams.has("code");

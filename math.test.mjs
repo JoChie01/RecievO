@@ -1,0 +1,300 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+// Extract pure math functions from app.js without triggering DOM bootstrap
+const src = fs.readFileSync(new URL("./app.js", import.meta.url), "utf8");
+const startIdx = src.indexOf("function roundUpCentavo(");
+const endIdx = src.indexOf("function canEnterStage(");
+assert.ok(startIdx !== -1 && endIdx > startIdx, "Could not locate pure math block in app.js");
+
+const mathContext = vm.createContext({});
+vm.runInContext(src.slice(startIdx, endIdx), mathContext);
+const { roundUpCentavo, computeBillTotals, calculateShares } = mathContext;
+
+function makeSession(overrides = {}) {
+  return {
+    id: "bill_test",
+    roomCode: "RCV-TEST",
+    title: "Test Receipt",
+    currentStep: "claiming-settle",
+    tayaId: "p1",
+    activeViewerId: "p1",
+    taxPercent: 0,
+    serviceChargePercent: 0,
+    flatFee: 0,
+    discountType: "fixed",
+    discountValue: 0,
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false }
+    ],
+    items: [],
+    payments: [],
+    ...overrides
+  };
+}
+
+// 1. Exact split (no false ₱0.01 bump on exact amounts)
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Pizza", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }]
+  });
+  const res = calculateShares(s);
+  assert.equal(roundUpCentavo(100), 100);
+  assert.equal(res.sharesById.get("p1").totalOwed, 100);
+  assert.equal(res.sharesById.get("p2").totalOwed, 100);
+}
+
+// 2. Repeating decimals (₱100 / 3) round up to ₱33.34 via Option B
+{
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false },
+      { id: "p3", name: "Jamie", isLibre: false }
+    ],
+    items: [{ id: "i1", name: "Cake", qty: 1, price: 100, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }, { participantId: "p3", slots: 1 }] }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p1").totalOwed, 33.34);
+  assert.equal(res.sharesById.get("p2").totalOwed, 33.34);
+  assert.equal(res.sharesById.get("p3").totalOwed, 33.34);
+}
+
+// 3. Unclaimed shared platter (0 claimers) produces 0 with no NaN/Infinity
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Unclaimed Platter", qty: 1, price: 500, splitMode: "shared", claims: [] }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p1").totalOwed, 0);
+  assert.equal(res.sharesById.get("p2").totalOwed, 0);
+  assert.equal(res.itemBreakdown.get("i1").isFull, false);
+  assert.equal(res.totalUnclaimedSlots, 1);
+  assert.ok(Number.isFinite(res.totals.grandTotal));
+}
+
+// 4. Proportional VAT + Service Charge + fixed promo discount
+{
+  const s = makeSession({
+    taxPercent: 12,
+    serviceChargePercent: 10,
+    discountType: "fixed",
+    discountValue: 100,
+    items: [
+      { id: "i1", name: "Steak", qty: 1, price: 300, splitMode: "qty", claims: [{ participantId: "p1", slots: 1 }] },
+      { id: "i2", name: "Pasta", qty: 1, price: 100, splitMode: "qty", claims: [{ participantId: "p2", slots: 1 }] }
+    ]
+  });
+  const res = calculateShares(s);
+  // Subtotal 400 + VAT 48 + SC 40 - Promo 100 = 388 (75% = 291, 25% = 97)
+  assert.equal(res.totals.grandTotal, 388);
+  assert.equal(res.sharesById.get("p1").totalOwed, 291);
+  assert.equal(res.sharesById.get("p2").totalOwed, 97);
+}
+
+// 5. Percent promo clamped cleanly to 100%
+{
+  const s = makeSession({
+    discountType: "percent",
+    discountValue: 250,
+    items: [{ id: "i1", name: "Meal", qty: 1, price: 200, splitMode: "qty", claims: [{ participantId: "p1", slots: 1 }] }]
+  });
+  const totals = computeBillTotals(s);
+  assert.equal(totals.discountAmount, 200);
+  assert.equal(totals.grandTotal, 0);
+}
+
+// 6. Flat delivery fee split equally among paying members only
+{
+  const s = makeSession({
+    flatFee: 90,
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false },
+      { id: "p3", name: "Marco", isLibre: true }
+    ],
+    items: [{ id: "i1", name: "Wings", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.totals.grandTotal, 290);
+  assert.equal(res.sharesById.get("p1").flatFeeShare, 45);
+  assert.equal(res.sharesById.get("p2").flatFeeShare, 45);
+  assert.equal(res.sharesById.get("p3").flatFeeShare, 0);
+  assert.equal(res.sharesById.get("p1").totalOwed, 145);
+  assert.equal(res.sharesById.get("p2").totalOwed, 145);
+  assert.equal(res.sharesById.get("p3").totalOwed, 0);
+}
+
+// 7. Two-pass Libre redistribution across paying members
+{
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false },
+      { id: "p3", name: "Marco", isLibre: true }
+    ],
+    items: [
+      { id: "i1", name: "Ramen", qty: 3, price: 300, splitMode: "qty", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }, { participantId: "p3", slots: 1 }] }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.librePool, 100);
+  assert.equal(res.sharesById.get("p3").totalOwed, 0);
+  assert.equal(res.sharesById.get("p1").totalOwed, 150);
+  assert.equal(res.sharesById.get("p2").totalOwed, 150);
+}
+
+// 8. Libre-All (1 paying member) absorbs 100%
+{
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: true },
+      { id: "p3", name: "Marco", isLibre: true }
+    ],
+    items: [
+      { id: "i1", name: "Feast", qty: 1, price: 600, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }, { participantId: "p3", slots: 1 }] }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p1").totalOwed, 600);
+  assert.equal(res.sharesById.get("p2").totalOwed, 0);
+  assert.equal(res.sharesById.get("p3").totalOwed, 0);
+}
+
+// 9. Sub-₱1 remaining balance (₱0.50) handled accurately
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Coffee", qty: 1, price: 100.5, splitMode: "qty", claims: [{ participantId: "p2", slots: 1 }] }],
+    payments: [{ id: "pay1", fromParticipantId: "p2", amount: 100, method: "GCash", status: "verified" }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").remaining, 0.5);
+  assert.equal(res.sharesById.get("p2").status, "partial");
+}
+
+// 10. Overpayment detection (overpaid > 0) when late claim drops a paid member's share
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Platter", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }],
+    payments: [{ id: "pay1", fromParticipantId: "p2", amount: 150, method: "GCash", status: "verified" }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").overpaid, 50);
+  assert.equal(res.sharesById.get("p2").status, "overpaid");
+  assert.equal(res.tayaRefundOwed, 50);
+  assert.equal(res.allSettled, false);
+}
+
+// 11. Voided and declined payments excluded from verifiedPaid and pendingPaid
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Burger", qty: 1, price: 200, splitMode: "qty", claims: [{ participantId: "p2", slots: 1 }] }],
+    payments: [
+      { id: "pay1", fromParticipantId: "p2", amount: 100, method: "GCash", status: "voided" },
+      { id: "pay2", fromParticipantId: "p2", amount: 100, method: "Maya", status: "declined" }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").verifiedPaid, 0);
+  assert.equal(res.sharesById.get("p2").pendingPaid, 0);
+  assert.equal(res.sharesById.get("p2").remaining, 200);
+  assert.equal(res.sharesById.get("p2").status, "unpaid");
+}
+
+// 12. hostCovered vs. allSettled when payingNonTayaCount === 0
+{
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: true }
+    ],
+    items: [{ id: "i1", name: "Treat", qty: 1, price: 400, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.payingNonTayaCount, 0);
+  assert.equal(res.hostCovered, true);
+  assert.equal(res.allSettled, false);
+}
+
+// 13. Verified refund resolves overpayment (Refund Due -> Settled)
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Platter", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }],
+    payments: [
+      { id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 150, method: "GCash", status: "verified" },
+      { id: "pay2", fromParticipantId: "p2", kind: "refund", amount: 50, method: "Cash", status: "verified" }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").verifiedPaid, 100);
+  assert.equal(res.sharesById.get("p2").overpaid, 0);
+  assert.equal(res.sharesById.get("p2").remaining, 0);
+  assert.equal(res.sharesById.get("p2").status, "settled");
+  assert.equal(res.tayaRefundOwed, 0);
+  assert.equal(res.allSettled, true);
+}
+
+// 14. Voided refund is ignored and restores overpaid balance
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Platter", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }],
+    payments: [
+      { id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 150, method: "GCash", status: "verified" },
+      { id: "pay2", fromParticipantId: "p2", kind: "refund", amount: 50, method: "Cash", status: "voided" }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").verifiedPaid, 150);
+  assert.equal(res.sharesById.get("p2").overpaid, 50);
+  assert.equal(res.sharesById.get("p2").status, "overpaid");
+  assert.equal(res.allSettled, false);
+}
+
+// 15. Refund listed BEFORE payment still nets accurately (order-independent)
+{
+  const s = makeSession({
+    items: [{ id: "i1", name: "Platter", qty: 1, price: 200, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }],
+    payments: [
+      { id: "pay2", fromParticipantId: "p2", kind: "refund", amount: 50, method: "Cash", status: "verified" },
+      { id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 150, method: "GCash", status: "verified" }
+    ]
+  });
+  const res = calculateShares(s);
+  assert.equal(res.sharesById.get("p2").verifiedPaid, 100);
+  assert.equal(res.sharesById.get("p2").overpaid, 0);
+  assert.equal(res.sharesById.get("p2").status, "settled");
+  assert.equal(res.allSettled, true);
+}
+
+// 16. sanitizeDataImageUrl rejects XSS and empty-prefix bypasses
+{
+  const sanStart = src.indexOf("const SAFE_DATA_IMAGE_RE =");
+  const sanEnd = src.indexOf("function createBlankSession(");
+  assert.ok(sanStart !== -1 && sanEnd > sanStart, "Could not locate sanitizeDataImageUrl");
+
+  // Case A: empty prefix (unconfigured Supabase) must NOT allow arbitrary URLs
+  const ctxEmpty = vm.createContext({
+    URL,
+    window: { ReceivoCloud: { getSignedQrOriginPrefix: () => "" } }
+  });
+  vm.runInContext(src.slice(sanStart, sanEnd), ctxEmpty);
+  assert.equal(ctxEmpty.sanitizeDataImageUrl('javascript:alert(1)'), "");
+  assert.equal(ctxEmpty.sanitizeDataImageUrl('" onerror="alert(1)'), "");
+  assert.equal(ctxEmpty.sanitizeDataImageUrl("https://evil.example/qr.png"), "");
+
+  // Case B: configured prefix allows clean signed URL, blocks quote injection
+  const prefix = "https://badelrcjcbarzloebdzd.supabase.co/storage/v1/object/sign/wallet-qrs/";
+  const ctxCfg = vm.createContext({
+    URL,
+    window: { ReceivoCloud: { getSignedQrOriginPrefix: () => prefix } }
+  });
+  vm.runInContext(src.slice(sanStart, sanEnd), ctxCfg);
+  assert.equal(ctxCfg.sanitizeDataImageUrl(`${prefix}rooms/123/a.jpg?token=abc`), `${prefix}rooms/123/a.jpg?token=abc`);
+  assert.equal(ctxCfg.sanitizeDataImageUrl(`${prefix}" onerror="alert(1)`), "");
+  assert.equal(ctxCfg.sanitizeDataImageUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+}
+
+console.log("ALL 16 RECEIVO v2.2 MATH & SECURITY SCENARIOS PASSED!");

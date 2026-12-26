@@ -1,0 +1,715 @@
+#!/usr/bin/env python3
+"""
+ReceivO Automated Verification Suite (Zero-Dependency)
+Runs syntax checks, static security/linkage/WCAG/PWA checks, and JavaScript
+unit, edge-case, XSS, QR, performance, workflow, and mocked-Supabase recovery
+tests using Node.js (when available) or macOS JavaScriptCore (`jsc`).
+"""
+
+import gzip
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def find_js_runtime():
+    node = shutil.which("node")
+    if node:
+        return ("node", node)
+    jsc = pathlib.Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
+    if jsc.exists():
+        return ("jsc", str(jsc))
+    raise SystemExit("ERROR: No JavaScript runtime found (need `node` on PATH or macOS `jsc`).")
+
+
+def rel_luminance(hex_color: str) -> float:
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1, l2 = sorted([rel_luminance(c1), rel_luminance(c2)], reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+
+def check_syntax(runtime_kind: str, runtime_bin: str) -> int:
+    js_files = ["config.js", "qr-svg.js", "supabase-client.js", "app.js", "sw.js"]
+    for fname in js_files:
+        fpath = ROOT / fname
+        if runtime_kind == "node":
+            res = subprocess.run([runtime_bin, "--check", str(fpath)], capture_output=True, text=True)
+        else:
+            code = fpath.read_text(encoding="utf-8")
+            res = subprocess.run(
+                [runtime_bin, "-e", f"new Function({json.dumps(code)});"],
+                capture_output=True,
+                text=True,
+            )
+        if res.returncode != 0:
+            raise AssertionError(f"Syntax error in {fname}: {res.stderr or res.stdout}")
+    print(f"[PASS] Syntax check ({len(js_files)}/{len(js_files)} JS files via {runtime_kind})")
+    return len(js_files)
+
+
+def check_static_and_security() -> int:
+    checks = 0
+
+    def expect(cond: bool, msg: str):
+        nonlocal checks
+        if not cond:
+            raise AssertionError(msg)
+        checks += 1
+
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    app = (ROOT / "app.js").read_text(encoding="utf-8")
+    supa = (ROOT / "supabase-client.js").read_text(encoding="utf-8")
+    schema = (ROOT / "supabase" / "schema.sql").read_text(encoding="utf-8")
+    manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+    vercel = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    sw = (ROOT / "sw.js").read_text(encoding="utf-8")
+    css = (ROOT / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Script load order & privacy meta tags
+    expect(
+        re.findall(r'<script\s+src="([^"]+)"', html)
+        == ["config.js", "qr-svg.js", "supabase-client.js", "app.js"],
+        "index.html script order must be config.js -> qr-svg.js -> supabase-client.js -> app.js",
+    )
+    expect('name="referrer" content="no-referrer"' in html, "Missing no-referrer meta tag")
+    expect("apple-touch-icon.png" in html, "Missing apple-touch-icon link")
+    expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
+    expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
+
+    # 2. PWA icons & Service Worker app shell assets
+    expect(len(manifest.get("icons", [])) >= 2, "manifest.json must declare at least 2 icons")
+    for icon in manifest["icons"]:
+        expect((ROOT / icon["src"]).exists(), f"Missing manifest icon: {icon['src']}")
+        expect(icon.get("purpose") == "any", f"Unexpected icon purpose: {icon.get('purpose')}")
+
+    shell_match = re.search(r"APP_SHELL\s*=\s*\[([^\]]+)\]", sw, re.S)
+    expect(shell_match is not None, "Missing APP_SHELL array in sw.js")
+    for entry in re.findall(r'"([^"]+)"', shell_match.group(1)):
+        if entry != "./":
+            expect((ROOT / entry).exists(), f"Missing APP_SHELL asset: {entry}")
+    expect(".supabase.co" in sw and "jsdelivr.net" in sw, "sw.js must bypass Supabase & CDN")
+
+    # 3. Frontend <-> Supabase client <-> Postgres RPC linkage
+    called = set(re.findall(r"ReceivoCloud\.([A-Za-z0-9_]+)", app))
+    cloud_block = supa[supa.rfind("global.ReceivoCloud = {") :]
+    exported = set(re.findall(r"\b([A-Za-z0-9_]+)\s*[,}]", cloud_block))
+    expect(not (called - exported), f"Missing ReceivoCloud methods: {sorted(called - exported)}")
+
+    rpcs = set(re.findall(r'\.rpc\("([^"]+)"', supa))
+    schema_fns = set(re.findall(r"create or replace function public\.([a-z0-9_]+)", schema))
+    expect(not (rpcs - schema_fns), f"Missing RPCs in supabase/schema.sql: {sorted(rpcs - schema_fns)}")
+
+    # 4. Template XSS & security headers
+    expect(
+        not re.findall(r'src="\$\{(?:safeQr|activeQrUrl|sanitizeDataImageUrl)', app),
+        "Found unescaped QR src attribute interpolation in app.js",
+    )
+    expect("headers" in vercel and len(vercel["headers"]) >= 2, "vercel.json missing security headers")
+    header_keys = {h["key"] for rule in vercel["headers"] for h in rule.get("headers", [])}
+    for req_hdr in [
+        "Content-Security-Policy",
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+        "Permissions-Policy",
+        "Cache-Control",
+    ]:
+        expect(req_hdr in header_keys, f"vercel.json missing header: {req_hdr}")
+
+    # 5. CSS integrity, tokens, iOS zoom guard, motion & WCAG AA contrast
+    expect(css.count("{") == css.count("}"), "Unbalanced braces in styles.css")
+    expect("--border-hairline:" in css and "--border-strong:" in css, "Missing CSS border tokens")
+    expect("@media (prefers-reduced-motion: reduce)" in css, "Missing prefers-reduced-motion rules")
+    expect(
+        re.search(r"\.identity-strip-select\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
+        ".identity-strip-select must use font-size: 16px to prevent iOS Safari zoom",
+    )
+
+    m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
+    m_green = re.search(r"--accent-green-text:\s*(#[0-9a-fA-F]{6})", css)
+    expect(m_orange is not None and m_green is not None, "Missing accent contrast tokens")
+    orange_cr = contrast_ratio(m_orange.group(1), "#ffffff")
+    green_cr = contrast_ratio(m_green.group(1), "#f8f6f1")
+    expect(orange_cr >= 4.5, f"Orange button contrast {orange_cr:.2f}:1 < 4.5:1")
+    expect(green_cr >= 4.5, f"Green text contrast {green_cr:.2f}:1 < 4.5:1")
+
+    # 6. Secret-leak guard across repository files
+    secret_patterns = [
+        ("sb_secret", re.compile(r"sb_secret_[A-Za-z0-9_-]+")),
+        ("jwt", re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+        ("private_key", re.compile(r"BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY")),
+        ("cron_secret_literal", re.compile(r"x-cron-secret[\"'\s:=]+[A-Za-z0-9_-]{12,}", re.I)),
+    ]
+    for p in sorted(ROOT.rglob("*")):
+        if ".git" in p.parts or p.is_dir() or p.suffix in {".png", ".jpg", ".ico"} or p.name == ".DS_Store":
+            continue
+        if p == pathlib.Path(__file__).resolve():
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        for sname, srx in secret_patterns:
+            expect(srx.search(text) is None, f"Potential secret ({sname}) found in {p.relative_to(ROOT)}")
+
+    print(
+        f"[PASS] Static, linkage, security & WCAG checks ({checks} assertions; "
+        f"orange={orange_cr:.2f}:1, green={green_cr:.2f}:1)"
+    )
+    return checks
+
+
+def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
+    app_src = (ROOT / "app.js").read_text(encoding="utf-8")
+    supa_src = (ROOT / "supabase-client.js").read_text(encoding="utf-8")
+    qr_src = (ROOT / "qr-svg.js").read_text(encoding="utf-8")
+    cfg_src = (ROOT / "config.js").read_text(encoding="utf-8")
+
+    block1 = app_src[app_src.index("const SAFE_DATA_IMAGE_RE =") : app_src.index("function readRoomParamFromUrl(")]
+    block2 = app_src[app_src.index("function makeId(") : app_src.index("let state = normalize(")]
+    lock_block = app_src[app_src.index("const inFlightActions = new Set();") : app_src.index("function flashButtonCopied(")]
+    helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
+
+    suite_js = f"""
+const _log = (typeof console !== "undefined" && typeof console.log === "function")
+  ? (...args) => console.log(...args)
+  : (...args) => print(...args);
+
+let passed = 0;
+let failed = 0;
+const failures = [];
+
+function test(name, fn) {{
+  try {{
+    const res = fn();
+    if (res && typeof res.then === "function") {{
+      return res.then(() => {{
+        passed += 1;
+      }}, (err) => {{
+        failed += 1;
+        failures.push(name + " -> " + (err && err.message ? err.message : String(err)));
+      }});
+    }}
+    passed += 1;
+  }} catch (err) {{
+    failed += 1;
+    failures.push(name + " -> " + (err && err.message ? err.message : String(err)));
+  }}
+}}
+
+function eq(a, b, msg) {{
+  if (a !== b) throw new Error((msg || "eq") + ": expected " + JSON.stringify(b) + ", got " + JSON.stringify(a));
+}}
+function ok(cond, msg) {{
+  if (!cond) throw new Error(msg || "expected truthy");
+}}
+
+// Minimal URL, window, localStorage & fetch shims for both Node and JSC
+var URL = globalThis.URL || function(href) {{
+  var m = String(href).match(/^(https?:)\\/\\/([^/?#]+)([^?#]*)(\\?[^#]*)?(#.*)?$/);
+  if (!m) throw new Error("Invalid URL: " + href);
+  this.protocol = m[1];
+  this.hostname = m[2].split(":")[0];
+  this.origin = m[1] + "//" + m[2];
+  this.pathname = m[3] || "/";
+  this.search = m[4] || "";
+  this.hash = m[5] || "";
+  this.href = href;
+  this.toString = function() {{ return this.href; }};
+}};
+var window = {{ location: {{ href: "https://receivo.app/" }} }};
+globalThis.window = window;
+
+var localStorageStore = {{}};
+var localStorage = {{
+  getItem: function(k) {{ return Object.prototype.hasOwnProperty.call(localStorageStore, k) ? localStorageStore[k] : null; }},
+  setItem: function(k, v) {{ localStorageStore[k] = String(v); }},
+  removeItem: function(k) {{ delete localStorageStore[k]; }}
+}};
+globalThis.localStorage = localStorage;
+
+var fetchCalls = [];
+var fetchImpl = function(url, opts) {{
+  fetchCalls.push({{ url, opts }});
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    blob: function() {{ return Promise.resolve({{ type: "image/jpeg", size: 120 }}); }},
+    json: function() {{ return Promise.resolve({{ ok: true, deletedRooms: 1, removedFiles: 2 }}); }}
+  }});
+}};
+var fetch = function(url, opts) {{ return fetchImpl(url, opts); }};
+globalThis.fetch = fetch;
+
+{cfg_src}
+{qr_src}
+{supa_src}
+{block1}
+{block2}
+{lock_block}
+{helper_block}
+
+function makeSession(o) {{
+  return Object.assign({{
+    id: "bill_test", roomCode: "RCV-TEST", title: "Test", currentStep: "claiming-settle",
+    tayaId: "p1", activeViewerId: "p1", taxPercent: 0, serviceChargePercent: 0, flatFee: 0,
+    discountType: "fixed", discountValue: 0,
+    participants: [{{ id: "p1", name: "Alex", isLibre: false }}, {{ id: "p2", name: "Sam", isLibre: false }}],
+    items: [], payments: [], tayaWallets: []
+  }}, o || {{}});
+}}
+
+// === A. UNIT & EDGE-CASE TESTS ===
+test("U01 roundUpCentavo handles exact, repeating, 0, negative, NaN, Infinity", () => {{
+  eq(roundUpCentavo(100), 100);
+  eq(roundUpCentavo(33.3333333), 33.34);
+  eq(roundUpCentavo(0.001), 0.01);
+  eq(roundUpCentavo(0), 0);
+  eq(roundUpCentavo(-50), 0);
+  eq(roundUpCentavo(NaN), 0);
+  eq(roundUpCentavo(Infinity), 0);
+  eq(roundUpCentavo(-Infinity), 0);
+}});
+
+test("U02 computeBillTotals clamps negative & invalid inputs safely", () => {{
+  var t = computeBillTotals(makeSession({{
+    taxPercent: -10, serviceChargePercent: NaN, flatFee: -50,
+    discountType: "fixed", discountValue: 999999,
+    items: [{{ id: "i1", name: "Free", qty: 1, price: -20, splitMode: "qty", claims: [] }}, {{ id: "i2", name: "Drink", qty: 1, price: 100, splitMode: "qty", claims: [] }}]
+  }}));
+  eq(t.billSubtotal, 100);
+  eq(t.totalTax, 0);
+  eq(t.totalService, 0);
+  eq(t.flatFee, 0);
+  eq(t.discountAmount, 100);
+  eq(t.grandTotal, 0);
+}});
+
+test("U03 penny split (0.01 across 3 people rounds up cleanly without NaN)", () => {{
+  var r = calculateShares(makeSession({{
+    participants: [{{ id: "p1", name: "A", isLibre: false }}, {{ id: "p2", name: "B", isLibre: false }}, {{ id: "p3", name: "C", isLibre: false }}],
+    items: [{{ id: "i1", name: "Candy", qty: 1, price: 0.01, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}] }}]
+  }}));
+  eq(r.sharesById.get("p1").totalOwed, 0.01);
+  eq(r.sharesById.get("p2").totalOwed, 0.01);
+  eq(r.sharesById.get("p3").totalOwed, 0.01);
+}});
+
+test("U04 large bill (999,999.99) preserves centavo precision", () => {{
+  var r = calculateShares(makeSession({{
+    items: [{{ id: "i1", name: "Banquet", qty: 2, price: 999999.99, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}]
+  }}));
+  eq(r.sharesById.get("p1").totalOwed, 500000);
+  eq(r.sharesById.get("p2").totalOwed, 500000);
+}});
+
+test("U05 normalize recovers corrupted localStorage object cleanly", () => {{
+  var corrupted = {{
+    title: "   ",
+    roomCode: "",
+    sessionMode: "evil",
+    currentStep: "claiming-settle",
+    tayaId: "ghost_id",
+    selectedWalletId: "ghost_wallet",
+    taxPercent: 999,
+    serviceChargePercent: -5,
+    flatFee: -10,
+    discountType: "percent",
+    discountValue: 400,
+    participants: [{{ id: "p1", name: "Alex", isLibre: true }}, {{ id: "p2", name: "Sam", isLibre: true }}],
+    items: [{{ id: "i1", name: "Dish", qty: 0, price: -50, splitMode: "weird", claims: [{{ participantId: "ghost", slots: 2 }}, {{ participantId: "p1", slots: 0 }}] }}],
+    payments: [{{ id: "pay1", fromParticipantId: "ghost", amount: 50, status: "verified" }}, {{ id: "pay2", fromParticipantId: "p2", kind: "unknown", amount: 50, status: "verified" }}],
+    tayaWallets: [{{ id: "w1", label: "GCash", accountDetails: "0917", qrDataUrl: "javascript:alert(1)" }}]
+  }};
+  var n = normalize(corrupted);
+  eq(n.title, "Barkada Receipt");
+  ok(n.roomCode.startsWith("RCV-"));
+  eq(n.sessionMode, "pass-around");
+  eq(n.taxPercent, 100);
+  eq(n.serviceChargePercent, 0);
+  eq(n.flatFee, 0);
+  eq(n.discountValue, 100);
+  eq(n.participants[0].isLibre, false, "all-libre forced first payer");
+  eq(n.tayaId, null, "ghost taya cleared");
+  eq(n.currentStep, "roulette", "demoted from claiming-settle because tayaId is null");
+  eq(n.items[0].splitMode, "qty");
+  eq(n.items[0].qty, 1);
+  eq(n.items[0].price, 0);
+  eq(n.items[0].claims.length, 0);
+  eq(n.payments.length, 1);
+  eq(n.payments[0].kind, "payment");
+  eq(n.tayaWallets[0].qrDataUrl, "");
+  eq(n.selectedWalletId, "w1");
+}});
+
+test("U06 refund exceeds paid amount clamps verifiedPaid at 0 (no negative paid)", () => {{
+  var r = calculateShares(makeSession({{
+    items: [{{ id: "i1", name: "Dish", qty: 1, price: 200, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}],
+    payments: [
+      {{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 100, method: "GCash", status: "verified" }},
+      {{ id: "pay2", fromParticipantId: "p2", kind: "refund", amount: 150, method: "Cash", status: "verified" }}
+    ]
+  }}));
+  eq(r.sharesById.get("p2").verifiedPaid, 0);
+  eq(r.sharesById.get("p2").remaining, 100);
+}});
+
+test("U07 multiple payments + partial refund + reverse order all net accurately", () => {{
+  var r = calculateShares(makeSession({{
+    items: [{{ id: "i1", name: "Dish", qty: 1, price: 200, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}],
+    payments: [
+      {{ id: "r1", fromParticipantId: "p2", kind: "refund", amount: 30, method: "Cash", status: "verified" }},
+      {{ id: "p1", fromParticipantId: "p2", kind: "payment", amount: 80, method: "GCash", status: "verified" }},
+      {{ id: "r2", fromParticipantId: "p2", kind: "refund", amount: 20, method: "Cash", status: "verified" }},
+      {{ id: "p2", fromParticipantId: "p2", kind: "payment", amount: 70, method: "Maya", status: "verified" }}
+    ]
+  }}));
+  eq(r.sharesById.get("p2").verifiedPaid, 100);
+  eq(r.sharesById.get("p2").overpaid, 0);
+  eq(r.sharesById.get("p2").status, "settled");
+  eq(r.allSettled, true);
+}});
+
+test("U08 zero-price free item does not cause division-by-zero in proportional charges", () => {{
+  var r = calculateShares(makeSession({{
+    taxPercent: 12, serviceChargePercent: 10, flatFee: 50,
+    items: [{{ id: "i1", name: "Complimentary Dessert", qty: 1, price: 0, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}]
+  }}));
+  ok(Number.isFinite(r.sharesById.get("p1").totalOwed));
+  eq(r.sharesById.get("p1").totalOwed, 25);
+  eq(r.sharesById.get("p2").totalOwed, 25);
+}});
+
+test("U09 getInitials handles empty, single, multi-word, extra spaces", () => {{
+  eq(getInitials(""), "?");
+  eq(getInitials("   "), "?");
+  eq(getInitials("Alex"), "AL");
+  eq(getInitials("Juan Dela Cruz"), "JC");
+  eq(getInitials("  sam   lee  "), "SL");
+}});
+
+// === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
+test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
+  var s = createBlankSession();
+  eq(canEnterStage(s, "lobby"), true);
+  eq(canEnterStage(s, "roulette"), false);
+
+  s.participants = [
+    {{ id: "p1", name: "Alex", isLibre: false }},
+    {{ id: "p2", name: "Sam", isLibre: false }},
+    {{ id: "p3", name: "Marco", isLibre: true }}
+  ];
+  eq(canEnterStage(s, "roulette"), true);
+  eq(canEnterStage(s, "taya-entry"), false);
+
+  s.tayaId = "p1";
+  eq(canEnterStage(s, "taya-entry"), true);
+  eq(canEnterStage(s, "claiming-settle"), false);
+
+  s.taxPercent = 12;
+  s.serviceChargePercent = 10;
+  s.flatFee = 50;
+  s.items = [
+    {{ id: "i1", name: "Sisig", qty: 1, price: 400, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}] }},
+    {{ id: "i2", name: "Iced Tea", qty: 2, price: 200, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}
+  ];
+  eq(canEnterStage(s, "claiming-settle"), true);
+
+  var rBefore = calculateShares(s);
+  eq(rBefore.sharesById.get("p3").totalOwed, 0, "Libre friend owes 0");
+  var samOwed = rBefore.sharesById.get("p2").totalOwed;
+  ok(samOwed > 0, "Sam owes positive share");
+
+  // Overpay then refund exact excess
+  s.payments.push({{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: samOwed + 25, method: "GCash", status: "verified" }});
+  var rOver = calculateShares(s);
+  eq(rOver.sharesById.get("p2").status, "overpaid");
+  eq(rOver.sharesById.get("p2").overpaid, 25);
+
+  s.payments.push({{ id: "pay2", fromParticipantId: "p2", kind: "refund", amount: 25, method: "Cash", status: "verified" }});
+  var rSettled = calculateShares(s);
+  eq(rSettled.sharesById.get("p2").status, "settled");
+  eq(rSettled.allSettled, true);
+}});
+
+// === C. SECURITY TESTS ===
+test("S01 sanitizeDataImageUrl blocks 10 XSS/injection vectors", () => {{
+  var prefix = window.ReceivoCloud.getSignedQrOriginPrefix();
+  var bad = [
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "data:image/svg+xml;base64,PHN2Zy8+",
+    "data:text/html;base64,PHNjcmlwdD4=",
+    "data:image/png;base64,abc\\" onerror=\\"alert(1)",
+    prefix + "\\" onerror=\\"alert(1)",
+    prefix + "<script>alert(1)</script>",
+    prefix + "rooms/1/a.jpg\\nalert(1)",
+    "http://badelrcjcbarzloebdzd.supabase.co/storage/v1/object/sign/wallet-qrs/rooms/1/a.jpg",
+    "https://evil.com/storage/v1/object/sign/wallet-qrs/rooms/1/a.jpg"
+  ];
+  bad.forEach((v) => eq(sanitizeDataImageUrl(v), "", "should block: " + v));
+  eq(sanitizeDataImageUrl("data:image/jpeg;base64,/9j/4AAQ"), "data:image/jpeg;base64,/9j/4AAQ");
+  eq(sanitizeDataImageUrl(prefix + "rooms/abc/qr.jpg?token=xyz"), prefix + "rooms/abc/qr.jpg?token=xyz");
+}});
+
+test("S02 escapeHtml neutralizes all HTML special characters", () => {{
+  eq(escapeHtml(`<img src="x" onerror='a&b'>`), "&lt;img src=&quot;x&quot; onerror=&#39;a&amp;b&#39;&gt;");
+  eq(escapeHtml(null), "");
+  eq(escapeHtml(undefined), "");
+}});
+
+// === D. QR ENCODER BOUNDARY TESTS ===
+test("Q01 QR encoder handles Version 1 through Version 10 ECC M & L fallback", () => {{
+  var m1 = window.ReceivoQR.encodeMatrix("A");
+  eq(m1.version, 1); eq(m1.ecc, "M"); eq(m1.size, 21);
+
+  var mUrl = window.ReceivoQR.encodeMatrix("https://receivo.app/?room=ABCD12");
+  ok(mUrl.version >= 2 && mUrl.ecc === "M");
+
+  var m213 = window.ReceivoQR.encodeMatrix("x".repeat(213));
+  eq(m213.version, 10); eq(m213.ecc, "M");
+
+  var m260 = window.ReceivoQR.encodeMatrix("x".repeat(260));
+  eq(m260.version, 10); eq(m260.ecc, "L", "auto fallback to ECC L");
+
+  var threw = false;
+  try {{ window.ReceivoQR.encodeMatrix("x".repeat(272)); }} catch (e) {{ threw = true; }}
+  ok(threw, "272 bytes must throw cleanly");
+}});
+
+// === E. PERFORMANCE BENCHMARKS ===
+test("P01 Stress: 40 pax x 150 items x 200 payments calculateShares < 50ms", () => {{
+  var parts = [];
+  for (var i = 0; i < 40; i += 1) parts.push({{ id: "p" + i, name: "User " + i, isLibre: i === 39 }});
+  var items = [];
+  for (var j = 0; j < 150; j += 1) {{
+    var claims = [];
+    for (var k = 0; k < 5; k += 1) claims.push({{ participantId: "p" + ((j + k) % 40), slots: 1 }});
+    items.push({{ id: "i" + j, name: "Dish " + j, qty: j % 2 === 0 ? 1 : 5, price: 350.5, splitMode: j % 2 === 0 ? "shared" : "qty", claims }});
+  }}
+  var pays = [];
+  for (var m = 0; m < 200; m += 1) {{
+    pays.push({{ id: "pay" + m, fromParticipantId: "p" + ((m % 38) + 1), kind: m % 20 === 0 ? "refund" : "payment", amount: 50, method: "GCash", status: "verified" }});
+  }}
+  var big = makeSession({{ taxPercent: 12, serviceChargePercent: 10, flatFee: 200, discountType: "fixed", discountValue: 500, participants: parts, items, payments: pays, tayaId: "p0" }});
+  var t0 = Date.now();
+  var res = calculateShares(big);
+  var dt = Date.now() - t0;
+  ok(Number.isFinite(res.totals.grandTotal) && res.shares.length === 40);
+  ok(dt < 50, "calculateShares took too long: " + dt + "ms");
+}});
+
+test("P02 Stress: QR Version 10 SVG generation < 100ms", () => {{
+  var t0 = Date.now();
+  var svg = window.ReceivoQR.toSvg("https://receivo.app/room/invite?room=ABC123&src=" + "x".repeat(160));
+  var dt = Date.now() - t0;
+  ok(svg.startsWith("<svg") && dt < 100, "QR V10 took " + dt + "ms");
+}});
+
+// === F. ASYNC MOCKED SUPABASE-CLIENT FAILURE, RECOVERY & CONCURRENCY TESTS ===
+var asyncTests = [];
+var mockState = {{
+  errors: {{}},
+  removedStorage: [],
+  uploadedStorage: [],
+  signedCalls: 0,
+  signedOut: false
+}};
+
+function makeTableChain(table) {{
+  var chain = {{
+    select: function() {{ return chain; }},
+    eq: function() {{ return chain; }},
+    order: function() {{ return chain; }},
+    gt: function() {{ return chain; }},
+    limit: function() {{ return chain; }},
+    insert: function() {{ return chain; }},
+    update: function() {{ return chain; }},
+    delete: function() {{ return chain; }},
+    single: function() {{
+      if (mockState.errors[table]) return Promise.resolve({{ data: null, error: new Error(mockState.errors[table]) }});
+      if (table === "rooms") return Promise.resolve({{ data: {{ id: "r1", room_code: "ABC123", host_uid: "u1", title: "Dinner", current_step: "claiming-settle", claims_locked: false, taya_participant_id: "p1", taya_uid: "u1", tax_percent: 0, service_charge_percent: 0, flat_fee: 0, discount_type: "fixed", discount_value: 0 }}, error: null }});
+      if (table === "room_wallets") return Promise.resolve({{ data: {{ id: "w1", qr_storage_path: "rooms/r1/new.jpg" }}, error: null }});
+      return Promise.resolve({{ data: {{}}, error: null }});
+    }},
+    then: function(resolve, reject) {{
+      if (mockState.errors[table]) return Promise.resolve({{ data: null, error: new Error(mockState.errors[table]) }}).then(resolve, reject);
+      if (table === "participants") return Promise.resolve({{ data: [{{ id: "p1", name: "Alex", is_libre: false, user_id: "u1" }}], error: null }}).then(resolve, reject);
+      if (table === "items") return Promise.resolve({{ data: [{{ id: "i1", name: "Pizza", qty: 1, price: 200, split_mode: "shared" }}], error: null }}).then(resolve, reject);
+      if (table === "item_claims") return Promise.resolve({{ data: [{{ item_id: "i1", participant_id: "p1", slots: 1 }}], error: null }}).then(resolve, reject);
+      if (table === "room_wallets") return Promise.resolve({{ data: [{{ id: "w1", label: "GCash", account_details: "0917", fee_tag: "0 FEE", qr_storage_path: "rooms/r1/a.jpg" }}, {{ id: "w2", label: "Personal", account_details: "0918", fee_tag: "", qr_storage_path: "users/u1/personal.jpg" }}], error: null }}).then(resolve, reject);
+      if (table === "payments") return Promise.resolve({{ data: [{{ id: "pay1", from_participant_id: "p1", kind: "refund", amount: 50, method: "Cash", status: "verified", display_time: "12:00" }}], error: null }}).then(resolve, reject);
+      return Promise.resolve({{ data: [], error: null }}).then(resolve, reject);
+    }}
+  }};
+  return chain;
+}}
+
+window.supabase = {{
+  createClient: function() {{
+    return {{
+      auth: {{
+        getSession: function() {{ return Promise.resolve({{ data: {{ session: {{ access_token: "tok123", user: {{ id: "u1", is_anonymous: false }} }} }}, error: null }}); }},
+        signOut: function() {{ mockState.signedOut = true; return Promise.resolve({{ error: null }}); }}
+      }},
+      from: makeTableChain,
+      storage: {{
+        from: function() {{
+          return {{
+            upload: function(path) {{ mockState.uploadedStorage.push(path); return Promise.resolve({{ error: null }}); }},
+            remove: function(paths) {{ mockState.removedStorage = mockState.removedStorage.concat(paths); return Promise.resolve({{ error: null }}); }},
+            createSignedUrl: function(path) {{ mockState.signedCalls += 1; return Promise.resolve({{ data: {{ signedUrl: "https://badelrcjcbarzloebdzd.supabase.co/storage/v1/object/sign/wallet-qrs/" + path + "?n=" + mockState.signedCalls }}, error: null }}); }},
+            createSignedUrls: function(paths) {{ mockState.signedCalls += 1; return Promise.resolve({{ data: paths.map((p) => ({{ path: p, signedUrl: "https://badelrcjcbarzloebdzd.supabase.co/storage/v1/object/sign/wallet-qrs/" + p + "?n=" + mockState.signedCalls }})), error: null }}); }}
+          }};
+        }}
+      }}
+    }};
+  }}
+}};
+
+asyncTests.push(["F01 fetchFullRoom rejects if ANY of the 6 child queries errors", async () => {{
+  for (const tbl of ["rooms", "participants", "items", "item_claims", "room_wallets", "payments"]) {{
+    mockState.errors = {{}};
+    mockState.errors[tbl] = "simulated failure on " + tbl;
+    let threw = false;
+    try {{ await window.ReceivoCloud.fetchFullRoom("r1"); }} catch (e) {{ threw = true; }}
+    ok(threw, "fetchFullRoom MUST reject when " + tbl + " errors");
+  }}
+  mockState.errors = {{}};
+  var room = await window.ReceivoCloud.fetchFullRoom("r1");
+  eq(room.payments[0].kind, "refund", "maps refund kind cleanly");
+  eq(room.participants.length, 1);
+}}]);
+
+asyncTests.push(["F02 resignQrPath bypasses cache and fetches fresh signed URL", async () => {{
+  mockState.errors = {{}};
+  var u1 = await window.ReceivoCloud.signQrPath("rooms/r1/test.jpg");
+  var u2 = await window.ReceivoCloud.signQrPath("rooms/r1/test.jpg");
+  eq(u1, u2, "cache hit returns same signed URL");
+  var u3 = await window.ReceivoCloud.resignQrPath("rooms/r1/test.jpg");
+  ok(u3 !== u1, "resignQrPath forces fresh signed URL");
+}}]);
+
+asyncTests.push(["F03 upsertRoomWallet cleans up orphan blob on DB error & GC old blob on replace", async () => {{
+  mockState.uploadedStorage = [];
+  mockState.removedStorage = [];
+  mockState.errors = {{ room_wallets: "DB insert failed" }};
+  let threw = false;
+  try {{
+    await window.ReceivoCloud.upsertRoomWallet("r1", {{ label: "GCash", accountDetails: "0917", qrDataUrl: "data:image/jpeg;base64,/9j/4AAQ" }}, null);
+  }} catch (e) {{ threw = true; }}
+  ok(threw, "upsertRoomWallet throws on DB error");
+  eq(mockState.uploadedStorage.length, 1);
+  eq(mockState.removedStorage[0], mockState.uploadedStorage[0], "orphan blob rolled back from storage");
+
+  mockState.errors = {{}};
+  mockState.removedStorage = [];
+  await window.ReceivoCloud.upsertRoomWallet("r1", {{ id: "11111111-1111-1111-1111-111111111111", label: "GCash", accountDetails: "0917", qrDataUrl: "data:image/jpeg;base64,/9j/4AAQ" }}, "rooms/r1/old.jpg");
+  ok(mockState.removedStorage.includes("rooms/r1/old.jpg"), "previous room QR garbage-collected");
+}}]);
+
+asyncTests.push(["F04 deleteRoomAndWipeWallets ONLY deletes rooms/<id>/ blobs, NEVER users/<uid>/", async () => {{
+  mockState.errors = {{}};
+  mockState.removedStorage = [];
+  await window.ReceivoCloud.deleteRoomAndWipeWallets("r1");
+  ok(mockState.removedStorage.includes("rooms/r1/a.jpg"), "room QR deleted");
+  ok(!mockState.removedStorage.some((p) => p.startsWith("users/")), "personal user QR NEVER touched");
+}}]);
+
+asyncTests.push(["F05 deleteAccount sends Bearer JWT and signs out locally", async () => {{
+  mockState.errors = {{}};
+  fetchCalls = [];
+  mockState.signedOut = false;
+  var res = await window.ReceivoCloud.deleteAccount();
+  ok(res.ok === true);
+  eq(fetchCalls.length, 1);
+  eq(fetchCalls[0].opts.headers.Authorization, "Bearer tok123");
+  ok(mockState.signedOut === true, "local signOut called");
+}}]);
+
+asyncTests.push(["F06 runLockedAction blocks concurrent double-submits & unlocks after rejection", async () => {{
+  let calls = 0;
+  var p1 = runLockedAction("double-tap", () => new Promise((resolve) => {{ calls += 1; resolve("ok"); }}));
+  var p2 = runLockedAction("double-tap", () => new Promise((resolve) => {{ calls += 1; resolve("dup"); }}));
+  var p3 = runLockedAction("double-tap", () => new Promise((resolve) => {{ calls += 1; resolve("dup2"); }}));
+  await Promise.all([p1, p2, p3]);
+  eq(calls, 1, "concurrent triple-tap executed exactly once");
+
+  let errCaught = false;
+  try {{ await runLockedAction("err-key", () => Promise.reject(new Error("boom"))); }} catch (e) {{ errCaught = true; }}
+  ok(errCaught);
+  eq(inFlightActions.has("err-key"), false, "lock released after rejection");
+}}]);
+
+(async () => {{
+  for (const [name, fn] of asyncTests) {{
+    await test(name, fn);
+  }}
+  _log("SUITE_SUMMARY passed=" + passed + " failed=" + failed);
+  if (failures.length > 0) {{
+    failures.forEach((f) => _log("FAIL: " + f));
+    if (typeof process !== "undefined" && process.exit) process.exit(1);
+    throw new Error("Suite had " + failed + " failure(s)");
+  }}
+}})().catch((e) => {{
+  _log("FATAL: " + (e && e.message ? e.message : String(e)));
+  if (typeof process !== "undefined" && process.exit) process.exit(1);
+}});
+"""
+
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+        tf.write(suite_js)
+        tf_path = pathlib.Path(tf.name)
+
+    try:
+        res = subprocess.run([runtime_bin, str(tf_path)], capture_output=True, text=True)
+    finally:
+        tf_path.unlink(missing_ok=True)
+
+    out = res.stdout.strip()
+    err = res.stderr.strip()
+    m = re.search(r"SUITE_SUMMARY passed=(\d+) failed=(\d+)", out)
+    if res.returncode != 0 or not m or int(m.group(2)) != 0 or "FATAL:" in out:
+        raise AssertionError(f"JS suite failed ({runtime_kind}):\nSTDOUT:\n{out}\nSTDERR:\n{err}")
+
+    js_passed = int(m.group(1))
+    print(f"[PASS] Runtime JS suite ({js_passed}/{js_passed} tests via {runtime_kind})")
+    return js_passed
+
+
+def print_payload_report():
+    files = ["index.html", "styles.css", "config.js", "qr-svg.js", "supabase-client.js", "app.js", "sw.js", "manifest.json"]
+    total_raw = sum((ROOT / f).stat().st_size for f in files)
+    total_gz = sum(len(gzip.compress((ROOT / f).read_bytes())) for f in files)
+    print(f"[INFO] App shell payload: {total_raw / 1024:.1f} KB raw / {total_gz / 1024:.1f} KB gzipped")
+
+
+def main() -> int:
+    runtime_kind, runtime_bin = find_js_runtime()
+    n_syntax = check_syntax(runtime_kind, runtime_bin)
+    n_static = check_static_and_security()
+    n_js = run_js_suite(runtime_kind, runtime_bin)
+    if runtime_kind == "node":
+        res = subprocess.run([runtime_bin, str(ROOT / "math.test.mjs")], capture_output=True, text=True)
+        if res.returncode != 0:
+            raise AssertionError(f"math.test.mjs failed:\n{res.stdout}\n{res.stderr}")
+        print(f"[PASS] math.test.mjs (16/16 scenarios via node)")
+    print_payload_report()
+    print(f"\nALL VERIFICATION CHECKS PASSED ({n_syntax} syntax, {n_static} static/security/WCAG, {n_js} runtime JS tests).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

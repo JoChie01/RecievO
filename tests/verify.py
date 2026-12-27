@@ -145,6 +145,7 @@ def check_static_and_security() -> int:
 
     # 5. CSS integrity, tokens, iOS zoom guard, motion & WCAG AA contrast
     expect(css.count("{") == css.count("}"), "Unbalanced braces in styles.css")
+    expect(re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important;", css) is not None, "styles.css must enforce [hidden] { display: none !important; }")
     expect("--border-hairline:" in css and "--border-strong:" in css, "Missing CSS border tokens")
     expect("@media (prefers-reduced-motion: reduce)" in css, "Missing prefers-reduced-motion rules")
     expect(

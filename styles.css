@@ -98,6 +98,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   background-color: var(--surface-desk);
   color: var(--ink-primary);
@@ -203,9 +207,10 @@ button:disabled {
 .role-viewer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .role-led {
@@ -4227,6 +4232,30 @@ button:disabled {
   #replaySplashTopBtn {
     display: none;
   }
+
+  .role-bar {
+    gap: 6px;
+    padding: 4px 5px 4px 10px;
+  }
+
+  .role-utilities {
+    gap: 3px;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .live-seat-badge {
+    max-width: 96px;
+    font-size: 0.82rem;
+  }
+
+  .live-status-pill {
+    padding: 2px 6px;
+    font-size: 0.7rem;
+  }
 }
 
 @media (max-width: 390px) {
@@ -4235,7 +4264,20 @@ button:disabled {
   }
 
   .go-live-pill {
-    padding: 0 9px;
+    padding: 0 8px;
+    font-size: 0.72rem;
+  }
+
+  .live-seat-badge {
+    max-width: 78px;
+  }
+
+  #liveStatusText {
+    display: none;
+  }
+
+  .live-status-pill {
+    padding: 4px;
   }
 }
 

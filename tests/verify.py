@@ -135,6 +135,9 @@ def check_static_and_security() -> int:
     expect("controllerchange" in app and "registration.update()" in app and "isActiveAuthCallbackUrl" in app, "app.js missing guarded SW auto-refresh on controllerchange")
     expect("hasStoredPermanentAuthSession" in supa and "hasStoredPermanentAuthSession" in app, "Missing permanent vs anonymous auth session distinction")
     expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
+    expect("Same Squad, Next Round" in app and "Auto-saved to Saved Receipts" in app and "Saved in Live Tabs" in app, "app.js missing post-settlement exit buttons or status copy")
+    expect("handleSettledBackToLobby" in app and "handleShareSettledReceipt" in app and "canUseNativeShare" in app, "app.js missing settled exit or Web Share API handlers")
+    expect("Receipt Settled" in app and "is-settled-offline" in app and "isSessionSettled" in app, "app.js missing settled header copy or Go Live auto-hide")
     expect("shouldShowLandingOnBoot" in app and "hasExistingLocalReceiptData" in app and "hasLandingBypassParams" in app and "handleJoinFromLanding" in app, "app.js missing strict onboarding bypass helpers")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
 
@@ -167,6 +170,14 @@ def check_static_and_security() -> int:
     expect(
         re.search(r"\.bills-join-code-input\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
         ".bills-join-code-input must use font-size: 16px to prevent iOS Safari zoom",
+    )
+    expect(
+        re.search(r"\.role-bar\.is-settled-offline\s+\.role-select-wrap\s*\{[^}]*max-width:\s*none", css, re.S) is not None,
+        "styles.css must expand .role-select-wrap when settled offline",
+    )
+    expect(
+        re.search(r"\.export-exit-btn\s*\{[^}]*min-height:\s*44px", css, re.S) is not None,
+        ".export-exit-btn must keep 44px+ touch targets",
     )
 
     m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
@@ -215,6 +226,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
+    settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
     onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
     onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
@@ -314,6 +326,7 @@ globalThis.fetch = fetch;
 var tayaRerollUnlocked = false;
 var hostEmergencyEditMode = false;
 {taya_lock_block}
+{settled_check_block}
 {onboard_keys_block}
 {reset_block}
 {onboard_block}
@@ -631,6 +644,27 @@ test("U15 runOneTimeReleaseReset clears stale beta storage once, keeps auth toke
   eq(isActiveAuthCallbackUrl("?room=8CK7U2", ""), false);
   eq(isActiveAuthCallbackUrl("", ""), false);
   resetStore();
+}});
+
+test("U16 isSessionSettled tracks 100% settled state and reverts immediately when unsettled", () => {{
+  var empty = makeSession({{ items: [], payments: [] }});
+  eq(isSessionSettled(empty), false, "blank bill is not settled");
+
+  var settled = makeSession({{
+    items: [{{ id: "i1", name: "Ramen", qty: 2, price: 300, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}],
+    payments: [{{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 150, method: "GCash", status: "verified" }}]
+  }});
+  eq(isSessionSettled(settled), true, "fully claimed & verified bill is settled");
+
+  // Unmarking payment reverts settled state immediately
+  settled.payments[0].status = "pending";
+  eq(isSessionSettled(settled), false, "reverted pending payment unsets settled state");
+
+  // Re-verifying then adding a new item via Edit Bill unsets settled state immediately
+  settled.payments[0].status = "verified";
+  eq(isSessionSettled(settled), true);
+  settled.items.push({{ id: "i2", name: "Gyoza", qty: 1, price: 180, splitMode: "qty", claims: [] }});
+  eq(isSessionSettled(settled), false, "adding a new item unsets settled state");
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
@@ -956,6 +990,8 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
     skipWaiting: function() {{ skippedWaiting = true; }},
     clients: {{ claim: function() {{ claimed = true; return Promise.resolve(); }} }}
   }};
+  var activeCacheMatch = {json.dumps(sw_src)}.match(/const CACHE_NAME = "([^"]+)"/);
+  var activeCacheName = activeCacheMatch ? activeCacheMatch[1] : "receivo-shell-v2-10";
   var swCaches = {{
     match: function(key) {{
       var k = typeof key === "string" ? key : (key && key.url);
@@ -964,7 +1000,7 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
       return Promise.resolve(undefined);
     }},
     open: function() {{ return Promise.resolve({{ addAll: function(items) {{ precachedItems = items || []; return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
-    keys: function() {{ return Promise.resolve(["receivo-shell-v2-6", "receivo-shell-v2-8", "receivo-shell-v2-9"]); }},
+    keys: function() {{ return Promise.resolve(["receivo-shell-v2-6", "receivo-shell-v2-8", activeCacheName]); }},
     delete: function(k) {{ deletedCaches.push(k); return Promise.resolve(true); }}
   }};
   var onlineMode = true;
@@ -988,7 +1024,7 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
   swListeners.activate({{ waitUntil: function(p) {{ activateDone = p; }} }});
   await activateDone;
   ok(deletedCaches.includes("receivo-shell-v2-6") && deletedCaches.includes("receivo-shell-v2-8"), "old caches deleted");
-  ok(!deletedCaches.includes("receivo-shell-v2-9"), "current cache kept");
+  ok(!deletedCaches.includes(activeCacheName), "current cache kept");
   ok(claimed === true, "activate calls clients.claim()");
 
   // 2. Online navigate & core JS asset use network-first with cache: no-cache

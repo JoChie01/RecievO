@@ -2,7 +2,7 @@
   "name": "ReceivO — Barkada Thermal Receipt Splitter",
   "short_name": "ReceivO",
   "description": "Split itemized barkada receipts with Qty Slots, Shared Platters, Libre mode, and multi-wallet settlement.",
-  "start_url": "./",
+  "start_url": "./?app=1",
   "display": "standalone",
   "orientation": "portrait-primary",
   "theme_color": "#131210",

@@ -53,7 +53,6 @@
         </div>
         <nav class="landing-nav-actions" aria-label="Landing actions">
           <a href="#landingHowItWorks" class="landing-nav-link">How it works</a>
-          <button type="button" id="landingDemoTopBtn" class="landing-btn-ghost">Try Demo</button>
           <button type="button" id="landingStartTopBtn" class="btn-primary btn-accent landing-btn-sm">Start Splitting</button>
         </nav>
       </header>
@@ -62,11 +61,10 @@
         <div class="landing-hero-copy">
           <h1 class="landing-h1">Split the barkada bill down to the centavo.</h1>
           <p class="landing-lead">
-            Itemized claiming, proportional VAT &amp; service charge, Birthday <strong>Libre</strong> mode, and multi-wallet QR settlement&mdash;offline on one phone or live across the table.
+            Itemized claiming, proportional VAT &amp; service charge, Birthday <strong>Libre</strong> mode, and multi-wallet QR settlement&mdash;offline pass-around on one phone or live QR room with zero guest login.
           </p>
           <div class="landing-cta-row">
-            <button type="button" id="landingStartBtn" class="btn-primary btn-accent landing-cta-primary">Start a New Bill &rarr;</button>
-            <button type="button" id="landingDemoBtn" class="landing-cta-secondary">Try Demo Dinner</button>
+            <button type="button" id="landingStartBtn" class="btn-primary btn-accent landing-cta-primary">Start Splitting &rarr;</button>
           </div>
           <form id="landingJoinForm" class="landing-join-form" novalidate>
             <label class="landing-join-label" for="landingRoomCodeInput">Have a Live Room code from a friend?</label>
@@ -180,8 +178,7 @@
         </div>
 
         <div class="landing-paper-footer">
-          <button type="button" id="landingStartBottomBtn" class="btn-primary btn-accent">Start Splitting Now &rarr;</button>
-          <button type="button" id="landingDemoBottomBtn" class="btn-ghost">Explore Demo Dinner First</button>
+          <button type="button" id="landingStartBottomBtn" class="btn-primary btn-accent">Start Splitting &rarr;</button>
         </div>
       </section>
 
@@ -230,22 +227,10 @@
           </svg>
           <span>Invite</span>
         </button>
-        <button type="button" id="helpGuideBtn" class="icon-btn" aria-label="How to use ReceivO" title="How to use ReceivO">
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.55"/>
-            <path d="M7.9 7.8C8.1 6.7 8.95 6 10.1 6C11.35 6 12.2 6.75 12.2 7.85C12.2 8.75 11.65 9.25 10.8 9.75C10.15 10.12 9.95 10.5 9.95 11.2V11.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
-            <circle cx="10" cy="14" r="0.95" fill="currentColor"/>
-          </svg>
-        </button>
         <button type="button" id="billsBtn" class="icon-btn" aria-label="My Tabs and Saved Receipts" title="My Tabs &amp; Saved Bills">
           <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <path d="M5.2 4.2H14.8V16.5L13 15.3L11.2 16.5L9.4 15.3L7.6 16.5L5.2 15.3V4.2Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
             <path d="M7.6 7.8H12.4M7.6 10.8H11" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
-          </svg>
-        </button>
-        <button type="button" id="replaySplashTopBtn" class="icon-btn" aria-label="Replay intro animation" title="Replay intro">
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="M7.4 6.2L14.2 10L7.4 13.8V6.2Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
           </svg>
         </button>
         <button type="button" id="muteBtn" class="icon-btn" aria-label="Mute sound effects" aria-pressed="false" title="Toggle sound">
@@ -407,24 +392,6 @@
       </div>
     </div>
   </footer>
-
-  <!-- How to Use ReceivO: Interactive Context-Aware Guide Dialog -->
-  <dialog id="guideDialog" class="thermal-dialog" aria-labelledby="guideDialogTitle">
-    <div class="dialog-sheet">
-      <div class="dialog-header">
-        <div>
-          <h2 id="guideDialogTitle" class="dialog-title">How to Use ReceivO</h2>
-          <p id="guideDialogSub" class="dialog-sub">Step-by-step walkthrough from table to paid.</p>
-        </div>
-        <button type="button" class="dialog-close-btn" data-close-dialog="guideDialog" aria-label="Close guide">
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
-      <div id="guideDialogBody" class="dialog-body"></div>
-    </div>
-  </dialog>
 
   <!-- Native Dialogs: Saved Bills Archive & Tap-to-Zoom QR -->
   <dialog id="billsDialog" class="thermal-dialog" aria-labelledby="billsDialogTitle">

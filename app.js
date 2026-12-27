@@ -11,7 +11,7 @@ const ARCHIVE_KEY = "receivo_v1_4_archive";
 const LEGACY_ARCHIVE_KEY = "receivo_v1_2_archive";
 const MUTE_KEY = "receivo_muted";
 const SPLASH_SEEN_KEY = "receivo_splash_seen";
-const LANDING_SEEN_KEY = "receivo_landing_seen_v1";
+const ONBOARDED_KEY = "receivo_onboarded";
 const PENDING_GOLIVE_KEY = "receivo_pending_golive";
 const MAX_QR_FILE_BYTES = 5 * 1024 * 1024;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -94,82 +94,6 @@ function createBlankSession(options = {}) {
     participants: [],
     items: [],
     payments: []
-  };
-}
-
-function createDemoSession() {
-  return {
-    id: "bill_demo_1733800000",
-    roomCode: "RCV-842",
-    sessionMode: "pass-around",
-    ownerUserId: null,
-    title: "Friday Barkada Dinner",
-    currentStep: "lobby",
-    claimsLocked: false,
-    tayaId: "p1",
-    activeViewerId: "p1",
-    selectedWalletId: "w1",
-    tayaWallets: [
-      { id: "w1", label: "GCash", accountDetails: "Alex M. · 0917-123-4567", feeTag: "0 FEE", qrDataUrl: "" },
-      { id: "w2", label: "Maya", accountDetails: "Alex M. · 0918-888-2345", feeTag: "0 FEE", qrDataUrl: "" },
-      { id: "w3", label: "SeaBank", accountDetails: "1044-8821-9902", feeTag: "INSTAPAY", qrDataUrl: "" }
-    ],
-    taxPercent: 12,
-    serviceChargePercent: 10,
-    flatFee: 0,
-    discountType: "fixed",
-    discountValue: 200,
-    participants: [
-      { id: "p1", name: "Alex", isLibre: false, userId: null },
-      { id: "p2", name: "Sam", isLibre: false, userId: null },
-      { id: "p3", name: "Jamie", isLibre: false, userId: null },
-      { id: "p4", name: "Marco", isLibre: true, userId: null }
-    ],
-    items: [
-      {
-        id: "i1",
-        name: "Crispy Pata Platter",
-        qty: 1,
-        price: 880,
-        splitMode: "shared",
-        claims: [
-          { participantId: "p1", slots: 1, claimedByUserId: null },
-          { participantId: "p2", slots: 1, claimedByUserId: null },
-          { participantId: "p3", slots: 1, claimedByUserId: null },
-          { participantId: "p4", slots: 1, claimedByUserId: null }
-        ]
-      },
-      {
-        id: "i2",
-        name: "Sizzling Pork Sisig",
-        qty: 2,
-        price: 640,
-        splitMode: "qty",
-        claims: [
-          { participantId: "p1", slots: 1, claimedByUserId: null }
-        ]
-      },
-      {
-        id: "i3",
-        name: "Calamansi Iced Tea",
-        qty: 1,
-        price: 120,
-        splitMode: "qty",
-        claims: []
-      }
-    ],
-    payments: [
-      {
-        id: "pay1",
-        fromParticipantId: "p2",
-        amount: 350,
-        method: "GCash",
-        refNo: "GC-4829",
-        status: "pending",
-        timestamp: "20:32",
-        reviewedByUserId: null
-      }
-    ]
   };
 }
 
@@ -3329,6 +3253,7 @@ function renderBillsDialogBody() {
     </div>
     ${savedListHtml}
     <div class="dialog-footer-links">
+      <button type="button" id="howItWorksBtn" class="btn-ghost btn-micro">How it works</button>
       <button type="button" id="exportJsonBtn" class="btn-ghost btn-micro">Export JSON Backup</button>
       <button type="button" id="replaySplashBtn" class="btn-ghost btn-micro">Replay Intro Splash</button>
     </div>
@@ -4934,8 +4859,7 @@ function renderLobbyStage() {
           </svg>
         </div>
         <h2>Fresh thermal roll loaded</h2>
-        <p>Add at least 2 friends above to unlock Taya Roulette, or load the sample barkada dinner.</p>
-        <button type="button" id="loadDemoBtn" class="btn-primary btn-accent">Load Sample Demo</button>
+        <p>Add at least 2 friends above to unlock Taya Roulette and start splitting.</p>
         ${recentHtml}
       </div>
     `;
@@ -6455,24 +6379,6 @@ function bindLobbyEvents() {
     });
   }
 
-  const demoBtn = document.getElementById("loadDemoBtn");
-  if (demoBtn) {
-    demoBtn.addEventListener("click", () => {
-      memberDraft = "";
-      memberFormError = "";
-      quickEqualDraft = "";
-      clearItemEditing(false);
-      closeWalletForm();
-      payDraftViewerId = null;
-      payAmountDraft = "";
-      payRefDraft = "";
-      state = normalize(createDemoSession());
-      syncUrlRoomCode(state.roomCode);
-      showToast("Sample barkada session loaded.");
-      render();
-    });
-  }
-
   const recentListEl = document.getElementById("recentReceiptsList");
   if (recentListEl) {
     recentListEl.addEventListener("click", (event) => {
@@ -7072,10 +6978,12 @@ function renderChrome(calc = null, options = {}) {
 
 function render(options = {}) {
   state = normalize(state);
-  const savedOk = saveSession(state);
-  if (!savedOk && !isLiveMode() && !storageQuotaWarned) {
-    storageQuotaWarned = true;
-    showToast("Browser storage is full — delete old saved bills or export a JSON backup.", "warn", 5000);
+  if (!options.skipSave) {
+    const savedOk = saveSession(state);
+    if (!savedOk && !isLiveMode() && !storageQuotaWarned) {
+      storageQuotaWarned = true;
+      showToast("Browser storage is full — delete old saved bills or export a JSON backup.", "warn", 5000);
+    }
   }
 
   const calc = state.currentStep === "claiming-settle" ? calculateShares(state) : null;
@@ -7835,14 +7743,6 @@ function initEventListeners() {
     showToast(isMuted ? "Sound muted." : "Sound enabled.");
   });
 
-  const replaySplashTopBtn = document.getElementById("replaySplashTopBtn");
-  if (replaySplashTopBtn) {
-    replaySplashTopBtn.addEventListener("click", () => {
-      SoundFX.playClick();
-      runSplashSequence(true);
-    });
-  }
-
   const goLiveTopBtn = document.getElementById("goLiveTopBtn");
   if (goLiveTopBtn) {
     goLiveTopBtn.addEventListener("click", () => {
@@ -7871,7 +7771,7 @@ function initEventListeners() {
     btn.addEventListener("click", () => closeDialogById(btn.dataset.closeDialog));
   });
 
-  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog", "guideDialog"].forEach((dlgId) => {
+  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog"].forEach((dlgId) => {
     const dlg = document.getElementById(dlgId);
     if (!dlg) return;
     // Light dismiss when clicking backdrop
@@ -8142,6 +8042,11 @@ function initEventListeners() {
         handleNewBlankBill();
         return;
       }
+      if (btn.id === "howItWorksBtn") {
+        closeDialogById("billsDialog");
+        openLandingView();
+        return;
+      }
       if (btn.id === "exportJsonBtn") {
         handleExportJsonBackup();
         return;
@@ -8303,15 +8208,7 @@ function initEventListeners() {
     inFlightActions.clear();
   });
 
-  // Landing Page & Persistent In-App How-To Guide (v2.5)
-  const helpGuideBtn = document.getElementById("helpGuideBtn");
-  if (helpGuideBtn) {
-    helpGuideBtn.addEventListener("click", () => {
-      SoundFX.playClick();
-      openGuideDialog();
-    });
-  }
-
+  // First-Visit Landing Page & Walkthrough Entry
   const brandHomeBtn = document.getElementById("brandHomeBtn");
   if (brandHomeBtn) {
     brandHomeBtn.addEventListener("click", () => {
@@ -8325,19 +8222,7 @@ function initEventListeners() {
     if (btn) {
       btn.addEventListener("click", () => {
         SoundFX.playClick();
-        closeLandingView(true);
-        const inp = document.getElementById("memberNameInput");
-        if (inp) inp.focus();
-      });
-    }
-  });
-
-  ["landingDemoTopBtn", "landingDemoBtn", "landingDemoBottomBtn"].forEach((id) => {
-    const btn = document.getElementById(id);
-    if (btn) {
-      btn.addEventListener("click", () => {
-        SoundFX.playClick();
-        handleStartDemoExperience();
+        closeLandingView(true, { revealSplash: true });
       });
     }
   });
@@ -8351,66 +8236,80 @@ function initEventListeners() {
     });
   }
 
-  const guideBody = document.getElementById("guideDialogBody");
-  if (guideBody) {
-    guideBody.addEventListener("click", (event) => {
-      const btn = event.target.closest("button");
-      if (!btn || btn.disabled) return;
-      if (btn.id === "guideOpenLandingBtn") {
-        closeDialogById("guideDialog");
-        openLandingView();
-        return;
-      }
-      if (btn.id === "guideLoadDemoBtn") {
-        if (state.participants.length > 0 || state.items.length > 0) {
-          confirmTap(
-            "guide-load-demo",
-            "Save current bill to history and open the Demo Dinner? Tap again.",
-            () => {
-              closeDialogById("guideDialog");
-              handleStartDemoExperience();
-            }
-          );
-          return;
-        }
-        closeDialogById("guideDialog");
-        handleStartDemoExperience();
-      }
-    });
-  }
-
   attachHorizontalSwipe();
 }
 
 /* --------------------------------------------------------------------------
-   11B. Landing Page, Demo Walkthrough & Context-Aware In-App Guide (v2.5)
+   11B. First-Visit Landing Page & Strict Onboarding Bypass Rules
    -------------------------------------------------------------------------- */
 
-function hasSeenLanding() {
+function hasOnboarded() {
   try {
-    return localStorage.getItem(LANDING_SEEN_KEY) === "1";
+    return localStorage.getItem(ONBOARDED_KEY) === "1";
   } catch {
     return false;
   }
 }
 
-function markLandingSeen() {
+function markOnboarded() {
   try {
-    localStorage.setItem(LANDING_SEEN_KEY, "1");
+    localStorage.setItem(ONBOARDED_KEY, "1");
   } catch {
     // Ignore storage restrictions.
   }
 }
 
-function shouldShowLandingOnBoot() {
-  if (hasSeenLanding()) return false;
-  if (readLiveRoomCodeFromUrl()) return false;
-  const params = new URLSearchParams(window.location.search);
-  const hash = window.location.hash || "";
-  if (params.has("code") || params.get("golive") === "1" || /(access_token|refresh_token|type=magiclink|error=)/i.test(hash)) {
+function hasExistingLocalReceiptData() {
+  try {
+    const sessionKeys = [STORAGE_KEY, LEGACY_STORAGE_KEY];
+    for (const key of sessionKeys) {
+      const raw = localStorage.getItem(key);
+      if (raw && raw.trim().length > 0) return true;
+    }
+    const listKeys = [ARCHIVE_KEY, LEGACY_ARCHIVE_KEY, RECENT_KEY];
+    for (const key of listKeys) {
+      const raw = localStorage.getItem(key);
+      if (!raw || !raw.trim()) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return true;
+      } catch {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore storage restrictions.
+  }
+  return false;
+}
+
+function hasLandingBypassParams(search = window.location.search, hash = window.location.hash) {
+  try {
+    const params = new URLSearchParams(search || "");
+    if ((params.get("room") || "").trim()) return true;
+    if (params.get("app") === "1") return true;
+    if (params.has("code") || params.get("golive") === "1") return true;
+    if (/(?:access_token|refresh_token|type=magiclink|type=recovery|error=)/i.test(hash || "")) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed query/hash.
+  }
+  return false;
+}
+
+function shouldShowLandingOnBoot(search = window.location.search, hash = window.location.hash) {
+  if (hasLandingBypassParams(search, hash)) return false;
+  if (hasOnboarded()) return false;
+  if (hasExistingLocalReceiptData()) return false;
+  if (
+    typeof window !== "undefined" &&
+    window.ReceivoCloud &&
+    typeof window.ReceivoCloud.hasStoredAuthSession === "function" &&
+    window.ReceivoCloud.hasStoredAuthSession()
+  ) {
     return false;
   }
-  if (state.participants.length > 0 || state.items.length > 0) return false;
   return true;
 }
 
@@ -8422,36 +8321,52 @@ function openLandingView() {
     splash.hidden = true;
     splash.classList.remove("is-active");
   }
+  const returning = hasOnboarded() || state.participants.length > 0 || state.items.length > 0 || isLiveMode();
+  const topBtn = document.getElementById("landingStartTopBtn");
+  const heroBtn = document.getElementById("landingStartBtn");
+  const bottomBtn = document.getElementById("landingStartBottomBtn");
+  if (topBtn) topBtn.textContent = returning ? "Back to Receipt" : "Start Splitting";
+  if (heroBtn) heroBtn.textContent = returning ? "Back to Receipt \u2192" : "Start Splitting \u2192";
+  if (bottomBtn) bottomBtn.textContent = returning ? "Back to Receipt \u2192" : "Start Splitting \u2192";
+
   el.hidden = false;
   document.body.classList.add("is-landing-open");
   window.scrollTo({ top: 0, behavior: "auto" });
 }
 
-function closeLandingView(markSeen = true) {
+function closeLandingView(markSeen = true, options = {}) {
   const el = document.getElementById("landingView");
-  if (markSeen) markLandingSeen();
+  const wasFirstOnboarding = !hasOnboarded();
+  if (markSeen) markOnboarded();
   if (el) el.hidden = true;
   document.body.classList.remove("is-landing-open");
   render();
+  if (!readLiveRoomCodeFromUrl()) {
+    syncUrlRoomCode(state.roomCode);
+  }
   requestAnimationFrame(() => {
     updateDockPillGeometry();
     syncPrinterThroatGeometry();
   });
-}
 
-function handleStartDemoExperience() {
-  if (isLiveMode()) {
-    resetLiveRuntimeState();
-  } else if (state.participants.length > 0 || state.items.length > 0) {
-    archiveCurrentSession(true);
+  const shouldPlayReveal = Boolean(
+    options.revealSplash &&
+    wasFirstOnboarding &&
+    !prefersReducedMotion() &&
+    !SessionStore.getSplashSeen()
+  );
+  if (shouldPlayReveal) {
+    const existingSplash = document.getElementById("splashOverlay");
+    if (existingSplash) existingSplash.hidden = false;
+    runSplashSequence(true);
+  } else {
+    const splash = document.getElementById("splashOverlay");
+    if (splash) splash.remove();
+    if (!options.skipFocus) {
+      const inp = document.getElementById("memberNameInput");
+      if (inp) inp.focus();
+    }
   }
-  const demo = createDemoSession();
-  demo.currentStep = "claiming-settle";
-  state = normalize(demo);
-  syncUrlRoomCode(state.roomCode);
-  closeLandingView(true);
-  showToast("Demo Dinner loaded — tap Claim, Show QR, or tap ? anytime for the guide.", "default", 4200);
-  render({ popStamp: true });
 }
 
 function handleJoinFromLanding(rawInput) {
@@ -8472,127 +8387,8 @@ function handleJoinFromLanding(rawInput) {
     return;
   }
   if (errEl) errEl.hidden = true;
-  closeLandingView(true);
+  closeLandingView(true, { revealSplash: false, skipFocus: true });
   openLiveRoomByCode(clean);
-}
-
-function getGuideContextMeta() {
-  if (pendingJoinLookup) {
-    return {
-      key: "join",
-      title: "Right now: Claim Your Seat",
-      text: "Tap your name on the list (or type your name if you're not listed) to join this Live Room with zero sign-up."
-    };
-  }
-  if (state.currentStep === "lobby") {
-    return {
-      key: "lobby",
-      title: "Right now: Stage 1 · Lobby",
-      text: isLiveMode()
-        ? "Tap Invite to show your room QR code so friends can join on their own phones. Toggle Libre on anyone being treated."
-        : "Add at least 2 friends below. Staying on one phone? Just press Next. Want everyone on their own phone? Tap Go Live."
-    };
-  }
-  if (state.currentStep === "roulette") {
-    return {
-      key: "roulette",
-      title: "Right now: Stage 2 · Pick Taya",
-      text: isTayaRerollBlocked(state)
-        ? "Taya is locked while settling so nobody accidentally re-spins. Tap Unlock Reroll if the squad decides to switch."
-        : "Spin the drum (or Spin Again) or 1-tap a friend's name to pick who fronts the bill. Libre members are automatically exempt."
-    };
-  }
-  if (state.currentStep === "taya-entry") {
-    return {
-      key: "taya-entry",
-      title: "Right now: Stage 3 · Encode Receipt",
-      text: isViewerTaya()
-        ? "Add each dish as Qty Slots (individual orders) or Shared Platter, add VAT / Service Charge / Promo, or use Quick Equal Split."
-        : "Waiting for Taya to finish encoding the receipt. Once items are added, Stage 4 (Settle) unlocks automatically."
-    };
-  }
-  return {
-    key: "claiming-settle",
-    title: "Right now: Stage 4 · Claim & Settle",
-    text: isViewerTaya()
-      ? "Add your GCash/Maya QR at the top, claim your items, and confirm incoming payments (or tap + Cash / Log Refund). Copy Text & Save PNG unlock once everyone settles."
-      : "Tap Claim on your items (tap twice to unlock & unclaim), grab Taya's QR or account details right at the top, and submit your payment."
-  };
-}
-
-function renderGuideDialogBody() {
-  const body = document.getElementById("guideDialogBody");
-  if (!body) return;
-  const ctx = getGuideContextMeta();
-  const steps = [
-    {
-      id: "lobby",
-      num: "1",
-      title: "Lobby — Add Squad & Libre",
-      desc: "Add everyone at the table. Toggle Libre for a birthday celebrant or treated guest—their share spreads evenly across paying friends. Tap Go Live for multi-phone sync."
-    },
-    {
-      id: "roulette",
-      num: "2",
-      title: "Roulette — Pick & Reroll Taya",
-      desc: "Spin or 1-tap assign the Taya (person fronting the bill)—reroll freely before claiming starts. Once settling begins, Taya locks against accidental taps, with an Unlock Reroll toggle if the squad wants to switch."
-    },
-    {
-      id: "taya-entry",
-      num: "3",
-      title: "Encode — Items, Charges & Promos",
-      desc: "Use Qty Slots for individual items (1× Ramen, 3× Drinks) and Shared Platters for group dishes. Add VAT, Service Charge, Flat Fee, or Promos—or tap Quick Equal Split."
-    },
-    {
-      id: "claiming-settle",
-      num: "4",
-      title: "Settle — Top QR, Claim & Receipt PNG",
-      desc: "Taya's QR and account details sit right at the top. Single items use 1-tap Claim (auto-locked; tap twice to unclaim). Once all items & payments settle, Copy Text and Save PNG unlock automatically."
-    }
-  ];
-
-  body.innerHTML = `
-    <div class="guide-now-box">
-      <span class="guide-now-title">${escapeHtml(ctx.title)}</span>
-      <p class="guide-now-text">${escapeHtml(ctx.text)}</p>
-    </div>
-
-    <ol class="guide-step-list">
-      ${steps.map((s) => `
-        <li class="guide-step-item ${ctx.key === s.id ? "is-active" : ""}">
-          <span class="guide-step-badge" aria-hidden="true">${s.num}</span>
-          <div>
-            <span class="guide-step-title">${escapeHtml(s.title)}</span>
-            <p class="guide-step-desc">${escapeHtml(s.desc)}</p>
-          </div>
-        </li>
-      `).join("")}
-    </ol>
-
-    <hr class="receipt-rule">
-
-    <div class="guide-glossary">
-      <span><strong>Taya:</strong> The person who pays the restaurant and collects from everyone else.</span>
-      <span><strong>Libre:</strong> Treated friend (owes &#8369;0; their share splits evenly among payers).</span>
-      <span><strong>Option B Rounding:</strong> Shares round up to the nearest &#8369;0.01 so Taya is never shortchanged.</span>
-      <span><strong>Overpaid / Refund:</strong> If someone joins a shared dish late after you paid, Taya sees a Refund Due badge and can tap Log Refund.</span>
-      <span><strong>Offline vs Live:</strong> Offline Pass-Around saves only on your device; Live Rooms sync across phones via QR with zero guest login and auto-purge after 30 days.</span>
-    </div>
-
-    <div class="dialog-action-grid">
-      <button type="button" id="guideLoadDemoBtn" class="btn-primary btn-accent">Try Demo Dinner</button>
-      <button type="button" id="guideOpenLandingBtn" class="btn-ghost">Welcome Page</button>
-    </div>
-  `;
-}
-
-function openGuideDialog() {
-  const dlg = document.getElementById("guideDialog");
-  if (!dlg) return;
-  renderGuideDialogBody();
-  if (!dlg.open && typeof dlg.showModal === "function") {
-    dlg.showModal();
-  }
 }
 
 /* --------------------------------------------------------------------------
@@ -8659,14 +8455,23 @@ async function bootstrapHybridApp() {
 }
 
 initEventListeners();
-render();
-if (!readLiveRoomCodeFromUrl()) {
-  syncUrlRoomCode(state.roomCode);
-}
-if (shouldShowLandingOnBoot()) {
+const initialShowLanding = shouldShowLandingOnBoot();
+if (initialShowLanding) {
+  render({ skipSave: true });
   openLandingView();
 } else {
-  runSplashSequence();
+  render();
+  if (!readLiveRoomCodeFromUrl()) {
+    syncUrlRoomCode(state.roomCode);
+  }
+  const bootParams = new URLSearchParams(window.location.search);
+  const isDirectBypass = hasLandingBypassParams() && bootParams.get("app") !== "1";
+  if (isDirectBypass) {
+    const splash = document.getElementById("splashOverlay");
+    if (splash) splash.remove();
+  } else {
+    runSplashSequence();
+  }
 }
 bootstrapHybridApp();
 

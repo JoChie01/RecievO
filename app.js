@@ -1753,8 +1753,21 @@ function runRouletteSpin(clearPayments = false) {
   tick();
 }
 
+function isTayaPickerLocked(session = state) {
+  if (!session || !session.tayaId) return false;
+  const hasItems = Array.isArray(session.items) && session.items.length > 0;
+  const hasActivePayments = Array.isArray(session.payments) && session.payments.some(
+    (p) => p.status === "pending" || p.status === "verified"
+  );
+  return hasItems || hasActivePayments;
+}
+
 function requestRouletteSpin() {
   if (isSpinning) return;
+  if (isTayaPickerLocked(state)) {
+    showToast("Taya is locked once the bill is encoded or settling.", "warn");
+    return;
+  }
   if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
     showToast("Only the Host or current Taya can spin Roulette in Live mode.", "warn");
     return;
@@ -1782,6 +1795,10 @@ function requestRouletteSpin() {
 
 function requestDirectPickTaya(participantId) {
   if (isSpinning) return;
+  if (isTayaPickerLocked(state) && !hostEmergencyEditMode) {
+    showToast("Taya is locked while settling this bill.", "warn");
+    return;
+  }
   if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
     showToast("Only the Host or current Taya can pick Taya in Live mode.", "warn");
     return;
@@ -2171,6 +2188,53 @@ function guardLateClaimChange(confirmKey, onProceed) {
     confirmKey,
     "Payments are already logged. Changing claims will update balances\u2014tap again.",
     onProceed
+  );
+}
+
+function handleToggleSingleQtyClaim(itemId, triggerEl = null) {
+  const viewerId = state.activeViewerId;
+  if (!viewerId) return;
+  const item = state.items.find((it) => it.id === itemId);
+  if (!item || item.splitMode !== "qty") return;
+
+  if (isLiveMode()) {
+    if (isLiveWriteBlocked()) {
+      showToast("Reconnecting\u2026 claims paused until online.", "warn");
+      return;
+    }
+    if (isClaimsLockedForViewer()) {
+      showToast("Claims are currently locked by Taya.", "warn");
+      return;
+    }
+  }
+
+  const claims = Array.isArray(item.claims) ? item.claims : [];
+  const existing = claims.find((c) => c.participantId === viewerId);
+  const mySlots = existing ? Number(existing.slots) || 0 : 0;
+
+  if (mySlots <= 0) {
+    handleStepQtyClaim(itemId, 1);
+    return;
+  }
+
+  const unlockKey = `unlock-single-claim-${item.id}`;
+  const isArmed = pendingConfirms.has(unlockKey);
+  if (!isArmed && triggerEl instanceof HTMLElement) {
+    triggerEl.classList.add("is-unlocking");
+    const labelSpan = triggerEl.querySelector("[data-claim-label]");
+    if (labelSpan) labelSpan.textContent = "Tap to Unclaim";
+    setTimeout(() => {
+      if (triggerEl.isConnected && !pendingConfirms.has(unlockKey)) {
+        triggerEl.classList.remove("is-unlocking");
+        if (labelSpan) labelSpan.textContent = "Claimed";
+      }
+    }, 4100);
+  }
+
+  confirmTap(
+    unlockKey,
+    `Claim locked — tap again to unlock & unclaim "${item.name}".`,
+    () => handleStepQtyClaim(itemId, -1)
   );
 }
 
@@ -4419,24 +4483,71 @@ function getDockConfig(session, calc = null) {
   }
 
   const summary = calc || calculateShares(session);
+  const isBillDone = Boolean(summary.allSettled || summary.hostCovered);
   let settleStatus = `${formatPeso(summary.tayaLeftToCollect)} left to collect`;
   if (summary.tayaRefundOwed >= 0.01) {
     settleStatus = `Owe ${formatPeso(summary.tayaRefundOwed)} refund back`;
   } else if (summary.hostCovered) {
     settleStatus = "Host covered \u00B7 100% treated";
   } else if (summary.allSettled) {
-    settleStatus = "Everyone settled · thank you!";
+    settleStatus = "Everyone settled \u00B7 receipt ready!";
   } else if (summary.totalUnclaimedSlots > 0) {
     settleStatus = `Needs ${summary.totalUnclaimedSlots} unclaimed item${summary.totalUnclaimedSlots === 1 ? "" : "s"}`;
   } else if (summary.pendingApprovalCount > 0) {
     settleStatus = `${summary.pendingApprovalCount} payment${summary.pendingApprovalCount === 1 ? "" : "s"} pending approval`;
   }
 
+  if (isBillDone) {
+    return {
+      status: settleStatus,
+      actionLabel: "Save PNG",
+      actionEnabled: true,
+      onAction: () => handleDownloadReceiptPng()
+    };
+  }
+
+  const viewerShare = summary.sharesById.get(session.activeViewerId);
+  if (summary.totalUnclaimedSlots > 0) {
+    return {
+      status: settleStatus,
+      actionLabel: "Claim Items",
+      actionEnabled: true,
+      onAction: () => {
+        const el = document.getElementById("claimItemsList");
+        if (el) el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
+    };
+  }
+
+  if (isViewerTaya() && summary.pendingApprovalCount > 0) {
+    return {
+      status: settleStatus,
+      actionLabel: `Review (${summary.pendingApprovalCount})`,
+      actionEnabled: true,
+      onAction: () => {
+        const el = document.getElementById("pendingApprovalsSection");
+        if (el) el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
+    };
+  }
+
+  if (viewerShare && !viewerShare.isTaya && !viewerShare.isLibre && viewerShare.remaining >= 0.01) {
+    return {
+      status: settleStatus,
+      actionLabel: "Pay Now",
+      actionEnabled: true,
+      onAction: () => {
+        const el = document.getElementById("repayForm") || document.getElementById("walletsSection");
+        if (el) el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
+    };
+  }
+
   return {
     status: settleStatus,
-    actionLabel: "Share",
-    actionEnabled: true,
-    onAction: () => handleCopyGroupChatSummary()
+    actionLabel: "Settling\u2026",
+    actionEnabled: false,
+    onAction: () => {}
   };
 }
 
@@ -4798,9 +4909,15 @@ function renderRouletteStage() {
 
   const displayCandidate = currentTaya || payers[0];
   const isCrowned = Boolean(currentTaya);
-  const drumCaption = isCrowned ? "CROWNED TAYA" : `${payers.length} ELIGIBLE PAYERS · READY`;
+  const tayaLocked = isTayaPickerLocked(state);
+  const drumCaption = tayaLocked
+    ? "TAYA LOCKED · SETTLING IN PROGRESS"
+    : isCrowned
+      ? "CROWNED TAYA"
+      : `${payers.length} ELIGIBLE PAYERS · READY`;
 
-  const canOperateRoulette = !isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked());
+  const canOperateRoulette = !tayaLocked && (!isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()));
+  const canDirectPick = (!tayaLocked || hostEmergencyEditMode) && (!isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()));
   const directPickButtons = payers
     .map((p) => {
       const selected = p.id === state.tayaId;
@@ -4811,7 +4928,7 @@ function renderRouletteStage() {
           data-action="direct-pick"
           data-id="${escapeHtml(p.id)}"
           aria-pressed="${selected ? "true" : "false"}"
-          ${!canOperateRoulette ? "disabled" : ""}
+          ${!canDirectPick ? "disabled" : ""}
         >
           <span class="avatar-chip" data-variant="${selected ? "taya" : "default"}" aria-hidden="true">${escapeHtml(getInitials(p.name))}</span>
           <span class="pick-btn-name">${escapeHtml(p.name)}</span>
@@ -4823,9 +4940,19 @@ function renderRouletteStage() {
 
   return `
     <div>
-      <h1 class="stage-heading">Pick the Taya</h1>
-      <p class="stage-subcopy">${canOperateRoulette ? "Spin the drum to decide who fronts the bill, or tap a name to assign directly." : "Waiting for the Host or Taya to spin the drum — results sync live."}</p>
+      <h1 class="stage-heading">${tayaLocked ? "Taya Locked" : "Pick the Taya"}</h1>
+      <p class="stage-subcopy">${tayaLocked ? "Taya cannot be re-spun once items are encoded or payments are being settled." : canOperateRoulette ? "Spin the drum to decide who fronts the bill, or tap a name to assign directly." : "Waiting for the Host or Taya to spin the drum — results sync live."}</p>
     </div>
+
+    ${tayaLocked ? `
+      <div class="taya-locked-banner" role="status">
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.5" stroke="currentColor" stroke-width="1.45"/>
+          <path d="M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+        </svg>
+        <span><strong>${escapeHtml(displayCandidate.name)}</strong> is locked in as Taya while settling.</span>
+      </div>
+    ` : ""}
 
     <div class="roulette-drum">
       <div class="drum-window ${isCrowned ? "is-crowned" : ""}" id="drumWindow">
@@ -4839,12 +4966,12 @@ function renderRouletteStage() {
       </div>
 
       <button type="button" id="spinDrumBtn" class="btn-primary btn-accent drum-spin-btn" ${!canOperateRoulette ? "disabled" : ""}>
-        ${isCrowned ? "Spin Again" : "Spin the Drum"}
+        ${tayaLocked ? "Taya Locked" : isCrowned ? "Spin Again" : "Spin the Drum"}
       </button>
     </div>
 
     <div class="direct-pick-section">
-      <span class="field-label">Or 1-tap direct pick</span>
+      <span class="field-label">${tayaLocked ? "Squad payers (locked while settling)" : "Or 1-tap direct pick"}</span>
       <div class="direct-pick-grid" id="directPickGrid">
         ${directPickButtons}
       </div>
@@ -5490,23 +5617,33 @@ function renderWalletsSection() {
     const activeQrUrl = activeWallet ? sanitizeDataImageUrl(activeWallet.qrDataUrl) : "";
     const activeCardHtml = activeWallet
       ? `
-        <div class="wallet-card">
+        <div class="wallet-card wallet-card-compact">
           <div class="wallet-card-top">
-            <div>
-              <div class="wallet-card-name">${escapeHtml(activeWallet.label)}</div>
+            <div class="wallet-card-info">
+              <div class="wallet-title-line">
+                <span class="wallet-card-name">${escapeHtml(activeWallet.label)}</span>
+                ${activeWallet.feeTag ? `<span class="pill-tag" data-tone="libre">${escapeHtml(activeWallet.feeTag)}</span>` : ""}
+              </div>
               <p class="wallet-details-text">${escapeHtml(activeWallet.accountDetails)}</p>
             </div>
-            ${activeWallet.feeTag ? `<span class="pill-tag" data-tone="libre">${escapeHtml(activeWallet.feeTag)}</span>` : ""}
-          </div>
-          ${activeQrUrl ? `
-            <div class="wallet-qr-box">
-              <button type="button" class="wallet-qr-btn" data-action="zoom-qr" data-id="${escapeHtml(activeWallet.id)}" aria-label="Enlarge ${escapeHtml(activeWallet.label)} QR code">
-                <img class="wallet-qr-img" src="${escapeHtml(activeQrUrl)}" data-qr-storage-path="${escapeHtml(activeWallet.qrStoragePath || "")}" alt="${escapeHtml(activeWallet.label)} QR code">
-                <span class="wallet-qr-hint">Tap to enlarge QR</span>
+            ${activeQrUrl ? `
+              <button type="button" class="wallet-qr-thumb-btn" data-action="zoom-qr" data-id="${escapeHtml(activeWallet.id)}" aria-label="Show ${escapeHtml(activeWallet.label)} QR code">
+                <img class="wallet-qr-thumb-img" src="${escapeHtml(activeQrUrl)}" data-qr-storage-path="${escapeHtml(activeWallet.qrStoragePath || "")}" alt="${escapeHtml(activeWallet.label)} QR code">
               </button>
-            </div>
-          ` : ""}
+            ` : ""}
+          </div>
           <div class="wallet-card-actions">
+            ${activeQrUrl ? `
+              <button type="button" class="btn-primary btn-accent wallet-action-primary" data-action="zoom-qr" data-id="${escapeHtml(activeWallet.id)}">
+                <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="2" y="2" width="4.5" height="4.5" rx="0.7" stroke="currentColor" stroke-width="1.45"/>
+                  <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.7" stroke="currentColor" stroke-width="1.45"/>
+                  <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.7" stroke="currentColor" stroke-width="1.45"/>
+                  <path d="M9.5 10H11.5V12H9.5M12 12H14V14H12" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+                </svg>
+                <span>Show QR</span>
+              </button>
+            ` : ""}
             <button type="button" class="btn-ghost" data-action="copy-wallet" data-id="${escapeHtml(activeWallet.id)}">Copy Details</button>
             ${canManage ? `
               <button type="button" class="btn-ghost" data-action="edit-wallet" data-id="${escapeHtml(activeWallet.id)}">Edit</button>
@@ -5767,6 +5904,10 @@ function renderClaimSettleStage(calc) {
         }).join("")
       : `<span class="claimer-empty">${isShared ? "Nobody joined yet" : "No slots claimed yet"}</span>`;
 
+    const isSingleQty = !isShared && item.qty === 1;
+    const isTakenByOther = isSingleQty && mySlots === 0 && info.remainingSlots <= 0;
+    const isUnlockArmed = isSingleQty && mySlots > 0 && pendingConfirms.has(`unlock-single-claim-${item.id}`);
+
     const controlHtml = isShared
       ? `
         <button
@@ -5783,37 +5924,56 @@ function renderClaimSettleStage(calc) {
           }
         </button>
       `
-      : `
-        <div class="slot-stepper" role="group" aria-label="Claim slots for ${escapeHtml(item.name)}">
+      : isSingleQty
+        ? `
           <button
             type="button"
-            class="stepper-btn"
-            data-action="step-qty"
+            class="claim-one-btn ${mySlots > 0 ? "is-claimed-locked" : ""}${isUnlockArmed ? " is-unlocking" : ""}${isTakenByOther ? " is-taken" : ""}"
+            data-action="toggle-single-qty"
             data-id="${escapeHtml(item.id)}"
-            data-delta="-1"
-            aria-label="Remove 1 slot of ${escapeHtml(item.name)}"
-            ${mySlots <= 0 || claimsDisabled ? "disabled" : ""}
+            aria-pressed="${mySlots > 0 ? "true" : "false"}"
+            aria-label="${mySlots > 0 ? `Unlock and unclaim ${escapeHtml(item.name)}` : isTakenByOther ? `${escapeHtml(item.name)} already claimed` : `Claim ${escapeHtml(item.name)}`}"
+            ${isTakenByOther || claimsDisabled ? "disabled" : ""}
           >
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            </svg>
+            ${mySlots > 0
+              ? `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="7.2" width="9" height="6.2" rx="1.4" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7.2V5.4a2.5 2.5 0 0 1 5 0v1.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span data-claim-label>${isUnlockArmed ? "Tap to Unclaim" : "Claimed"}</span>`
+              : isTakenByOther
+                ? `<span>Claimed</span>`
+                : `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.3L6.6 11.3L12.5 4.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-claim-label>Claim</span>`
+            }
           </button>
-          <span class="stepper-val" aria-live="polite">${mySlots}</span>
-          <button
-            type="button"
-            class="stepper-btn"
-            data-action="step-qty"
-            data-id="${escapeHtml(item.id)}"
-            data-delta="1"
-            aria-label="Claim 1 slot of ${escapeHtml(item.name)}"
-            ${info.remainingSlots <= 0 || claimsDisabled ? "disabled" : ""}
-          >
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            </svg>
-          </button>
-        </div>
-      `;
+        `
+        : `
+          <div class="slot-stepper" role="group" aria-label="Claim slots for ${escapeHtml(item.name)}">
+            <button
+              type="button"
+              class="stepper-btn"
+              data-action="step-qty"
+              data-id="${escapeHtml(item.id)}"
+              data-delta="-1"
+              aria-label="Remove 1 slot of ${escapeHtml(item.name)}"
+              ${mySlots <= 0 || claimsDisabled ? "disabled" : ""}
+            >
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <span class="stepper-val" aria-live="polite">${mySlots}</span>
+            <button
+              type="button"
+              class="stepper-btn"
+              data-action="step-qty"
+              data-id="${escapeHtml(item.id)}"
+              data-delta="1"
+              aria-label="Claim 1 slot of ${escapeHtml(item.name)}"
+              ${info.remainingSlots <= 0 || claimsDisabled ? "disabled" : ""}
+            >
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        `;
 
     return `
       <li class="claim-item ${isUnclaimed ? "is-unclaimed" : ""}">
@@ -5914,6 +6074,36 @@ function renderClaimSettleStage(calc) {
           : ""
     : "";
 
+  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const receiptReadyTopHtml = isBillDone
+    ? `
+      <section class="receipt-ready-card" aria-label="Final receipt export">
+        <div class="receipt-ready-head">
+          <div>
+            <span class="receipt-ready-title">Bill Complete &middot; Receipt Ready</span>
+            <span class="receipt-ready-sub">Share the settled summary or save a PNG image.</span>
+          </div>
+          <span class="pill-tag" data-tone="libre">Settled</span>
+        </div>
+        <div class="export-actions-grid">
+          <button type="button" class="btn-primary btn-accent export-summary-btn" data-export-action="copy-text">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <span>Copy Text</span>
+          </button>
+          <button type="button" class="btn-primary export-summary-btn" data-export-action="save-png">
+            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Save PNG</span>
+          </button>
+        </div>
+      </section>
+    `
+    : "";
+
   return `
     <div class="stage-header-bar">
       <div>
@@ -5925,7 +6115,11 @@ function renderClaimSettleStage(calc) {
 
     ${renderPersonalShareCard(calc)}
 
+    ${receiptReadyTopHtml}
+
     <p class="rounding-note">Rounded up to \u20B10.01 so Taya isn&apos;t short.</p>
+
+    ${renderWalletsSection()}
 
     ${renderPendingApprovalsSection()}
 
@@ -5961,11 +6155,7 @@ function renderClaimSettleStage(calc) {
 
     <hr class="receipt-rule">
 
-    ${renderWalletsSection()}
-
     ${renderMemberRepaymentSection(calc)}
-
-    <hr class="receipt-rule">
 
     <section class="claim-section" aria-label="Squad share breakdown">
       <div class="squad-meta-row">
@@ -5977,21 +6167,31 @@ function renderClaimSettleStage(calc) {
 
     ${renderPaymentLogSection()}
 
-    <div class="export-actions-grid">
-      <button type="button" id="copySummaryBtn" class="btn-primary export-summary-btn">
-        <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
-          <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
-        <span>Copy Text</span>
-      </button>
-      <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn">
-        <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-          <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        <span>Save PNG</span>
-      </button>
-    </div>
+    ${isBillDone ? `
+      <div class="export-actions-grid">
+        <button type="button" id="copySummaryBtn" class="btn-primary export-summary-btn" data-export-action="copy-text">
+          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span>Copy Text</span>
+        </button>
+        <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" data-export-action="save-png">
+          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Save PNG</span>
+        </button>
+      </div>
+    ` : `
+      <div class="export-locked-box" role="status">
+        <p class="export-locked-note">Copy Text &amp; Save PNG unlock automatically once all items and payments are settled.</p>
+        <div class="export-actions-grid">
+          <button type="button" id="copySummaryBtn" class="btn-ghost export-summary-btn" disabled>Copy Text</button>
+          <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" disabled>Save PNG</button>
+        </div>
+      </div>
+    `}
   `;
 }
 
@@ -6375,7 +6575,9 @@ function bindClaimSettleEvents() {
       const btn = event.target.closest("button[data-action]");
       if (!btn || btn.disabled) return;
       const { action, id, delta } = btn.dataset;
-      if (action === "step-qty") {
+      if (action === "toggle-single-qty") {
+        handleToggleSingleQtyClaim(id, btn);
+      } else if (action === "step-qty") {
         handleStepQtyClaim(id, Number(delta));
       } else if (action === "toggle-shared") {
         handleToggleSharedClaim(id);
@@ -6568,15 +6770,12 @@ function bindClaimSettleEvents() {
     });
   }
 
-  const copySummaryBtn = document.getElementById("copySummaryBtn");
-  if (copySummaryBtn) {
-    copySummaryBtn.addEventListener("click", () => handleCopyGroupChatSummary(copySummaryBtn));
-  }
-
-  const downloadPngBtn = document.getElementById("downloadPngBtn");
-  if (downloadPngBtn) {
-    downloadPngBtn.addEventListener("click", handleDownloadReceiptPng);
-  }
+  document.querySelectorAll("button[data-export-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.exportAction === "copy-text") handleCopyGroupChatSummary(btn);
+      if (btn.dataset.exportAction === "save-png") handleDownloadReceiptPng();
+    });
+  });
 }
 
 function renderStageContent(calc = null) {

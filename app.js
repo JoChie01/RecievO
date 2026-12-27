@@ -859,6 +859,7 @@ let memberFormError = "";
 // Transient UI state for Stage 2 (Roulette)
 let isSpinning = false;
 let spinTimer = null;
+let tayaRerollUnlocked = false;
 
 // Transient UI state for Stage 3 (Taya Item Entry & In-Place Edit)
 let editingItemId = null;
@@ -874,6 +875,7 @@ let walletFormError = "";
 
 let payDraftViewerId = null;
 let payAmountDraft = "";
+let payAmountManuallyEdited = false;
 let payMethodDraft = "";
 let payRefDraft = "";
 let payFormError = "";
@@ -963,6 +965,7 @@ let toastHideTimer = null;
 
 function dismissToast() {
   const el = document.getElementById("toast");
+  const region = document.getElementById("toastRegion");
   if (!el || el.hidden) return;
   if (toastTimer) {
     clearTimeout(toastTimer);
@@ -973,12 +976,20 @@ function dismissToast() {
   toastHideTimer = setTimeout(() => {
     el.hidden = true;
     el.classList.remove("is-leaving");
+    if (region && typeof region.hidePopover === "function") {
+      try {
+        if (region.matches(":popover-open")) region.hidePopover();
+      } catch {
+        // Ignore if popover is already closed.
+      }
+    }
     toastHideTimer = null;
   }, 160);
 }
 
 function showToast(message, tone = "default", durationMs = 2800) {
   const el = document.getElementById("toast");
+  const region = document.getElementById("toastRegion");
   if (!el) return;
   if (toastTimer) clearTimeout(toastTimer);
   if (toastHideTimer) {
@@ -990,28 +1001,63 @@ function showToast(message, tone = "default", durationMs = 2800) {
   el.dataset.tone = tone;
   el.hidden = false;
 
+  // Promote toast container to the top of the Top Layer so it renders above open <dialog> modals
+  if (region && typeof region.showPopover === "function") {
+    try {
+      if (region.matches(":popover-open")) region.hidePopover();
+      region.showPopover();
+    } catch {
+      // Fallback to fixed z-index positioning.
+    }
+  }
+
   toastTimer = setTimeout(() => {
     dismissToast();
   }, durationMs);
 }
 
-function confirmTap(key, message, onConfirm) {
+function restoreArmedButton(btn) {
+  if (!(btn instanceof HTMLElement)) return;
+  btn.classList.remove("is-confirm-armed");
+  if (btn.dataset.origConfirmHtml !== undefined) {
+    if (btn.isConnected) btn.innerHTML = btn.dataset.origConfirmHtml;
+    delete btn.dataset.origConfirmHtml;
+  }
+}
+
+function confirmTap(key, message, onConfirm, triggerEl = null, armedLabel = "") {
   const existing = pendingConfirms.get(key);
   if (existing && Date.now() < existing.expiresAt) {
     clearTimeout(existing.timer);
+    restoreArmedButton(existing.triggerEl);
     pendingConfirms.delete(key);
     onConfirm();
     return true;
   }
 
-  if (existing) clearTimeout(existing.timer);
+  if (existing) {
+    clearTimeout(existing.timer);
+    restoreArmedButton(existing.triggerEl);
+  }
+
+  const btn = (typeof HTMLElement !== "undefined" && triggerEl instanceof HTMLElement) ? triggerEl : null;
+  if (btn) {
+    if (btn.dataset.origConfirmHtml === undefined) {
+      btn.dataset.origConfirmHtml = btn.innerHTML;
+    }
+    btn.classList.add("is-confirm-armed");
+    if (armedLabel) btn.textContent = armedLabel;
+  }
+
   const timer = setTimeout(() => {
+    restoreArmedButton(btn);
     pendingConfirms.delete(key);
   }, 4000);
 
   pendingConfirms.set(key, {
     expiresAt: Date.now() + 4000,
-    timer
+    timer,
+    triggerEl: btn
   });
 
   showToast(message || "Tap again to confirm.", "warn", 4000);
@@ -1630,6 +1676,8 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
   const winner = getParticipant(participantId);
   if (!winner || winner.isLibre) return;
 
+  tayaRerollUnlocked = false;
+
   if (isLiveMode()) {
     if (isLiveWriteBlocked()) {
       showToast("Reconnecting\u2026 please wait.", "warn");
@@ -1762,19 +1810,30 @@ function runRouletteSpin(clearPayments = false) {
   tick();
 }
 
+function hasActivePayments(session = state) {
+  return Boolean(
+    session &&
+    Array.isArray(session.payments) &&
+    session.payments.some((p) => p.status === "pending" || p.status === "verified")
+  );
+}
+
 function isTayaPickerLocked(session = state) {
   if (!session || !session.tayaId) return false;
-  const hasItems = Array.isArray(session.items) && session.items.length > 0;
-  const hasActivePayments = Array.isArray(session.payments) && session.payments.some(
-    (p) => p.status === "pending" || p.status === "verified"
+  const hasClaims = Array.isArray(session.items) && session.items.some(
+    (it) => Array.isArray(it.claims) && it.claims.some((c) => (Number(c.slots) || 0) > 0)
   );
-  return hasItems || hasActivePayments;
+  return hasClaims || hasActivePayments(session);
+}
+
+function isTayaRerollBlocked(session = state) {
+  return isTayaPickerLocked(session) && !tayaRerollUnlocked && !hostEmergencyEditMode;
 }
 
 function requestRouletteSpin() {
   if (isSpinning) return;
-  if (isTayaPickerLocked(state)) {
-    showToast("Taya is locked once the bill is encoded or settling.", "warn");
+  if (isTayaRerollBlocked(state)) {
+    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
     return;
   }
   if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
@@ -1787,10 +1846,10 @@ function requestRouletteSpin() {
     return;
   }
 
-  if (state.payments.length > 0) {
+  if (hasActivePayments(state)) {
     confirmTap(
       "switch-taya-spin",
-      "Changing Taya will clear existing payments. Tap again.",
+      "Changing Taya will clear existing payments. Tap again to spin.",
       () => {
         if (!isLiveMode()) state.payments = [];
         runRouletteSpin(true);
@@ -1804,8 +1863,8 @@ function requestRouletteSpin() {
 
 function requestDirectPickTaya(participantId) {
   if (isSpinning) return;
-  if (isTayaPickerLocked(state) && !hostEmergencyEditMode) {
-    showToast("Taya is locked while settling this bill.", "warn");
+  if (isTayaRerollBlocked(state)) {
+    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
     return;
   }
   if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
@@ -1820,7 +1879,7 @@ function requestDirectPickTaya(participantId) {
     return;
   }
 
-  if (state.payments.length > 0) {
+  if (hasActivePayments(state)) {
     confirmTap(
       `switch-taya-${target.id}`,
       "Changing Taya will clear existing payments. Tap again.",
@@ -2742,6 +2801,7 @@ function handleSubmitRepayment(triggerEl = null) {
     if (inFlightActions.has("submit-repayment")) return;
     payDraftViewerId = null;
     payAmountDraft = "";
+    payAmountManuallyEdited = false;
     payRefDraft = "";
     payFormError = "";
     runLockedAction("submit-repayment", () =>
@@ -2787,6 +2847,7 @@ function handleSubmitRepayment(triggerEl = null) {
 
   payDraftViewerId = null;
   payAmountDraft = "";
+  payAmountManuallyEdited = false;
   payRefDraft = "";
   payFormError = "";
 
@@ -2952,6 +3013,8 @@ function resetLiveRuntimeState() {
   pendingJoinLoading = false;
   pendingJoinError = "";
   hostEmergencyEditMode = false;
+  tayaRerollUnlocked = false;
+  payAmountManuallyEdited = false;
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
@@ -3084,13 +3147,13 @@ function handleRestoreArchivedBill(archiveId) {
   render({ popStamp: true });
 }
 
-function handleDeleteArchivedBill(archiveId) {
+function handleDeleteArchivedBill(archiveId, triggerEl = null) {
   confirmTap(`del-arch-${archiveId}`, "Delete saved receipt from history? Tap again.", () => {
     const next = loadArchive().filter((e) => e.id !== archiveId);
     saveArchive(next);
     renderBillsDialogBody();
     showToast("Removed receipt from history.");
-  });
+  }, triggerEl, "Del?");
 }
 
 function handleExportJsonBackup() {
@@ -3131,6 +3194,7 @@ function renderBillsDialogBody() {
         <ul class="saved-bills-list">
           ${myTabsCache.map((tab) => {
             const isCurrent = isLiveMode() && state.liveRoomId === tab.id;
+            const isOwnedByMe = Boolean(authUser && tab.host_uid === authUser.id);
             const dateStr = new Date(tab.updated_at || tab.created_at).toLocaleDateString("en-PH", { month: "short", day: "numeric" });
             const daysLeft = tab.expires_at
               ? Math.max(0, Math.ceil((new Date(tab.expires_at).getTime() - Date.now()) / 86400000))
@@ -3144,6 +3208,7 @@ function renderBillsDialogBody() {
                 </div>
                 <div class="saved-bill-actions">
                   <button type="button" class="btn-ghost btn-micro" data-live-tab-id="${escapeHtml(tab.id)}">${isCurrent ? "Active" : "Open"}</button>
+                  ${isOwnedByMe ? `<button type="button" class="btn-ghost btn-micro btn-danger-ghost" data-delete-live-tab-id="${escapeHtml(tab.id)}" data-delete-live-tab-title="${escapeHtml(tab.title || "Live Receipt")}" aria-label="Delete live room ${escapeHtml(tab.title || tab.room_code)}">&times;</button>` : ""}
                 </div>
               </li>
             `;
@@ -3213,17 +3278,51 @@ function renderBillsDialogBody() {
       </ul>
     `;
 
-  body.innerHTML = `
-    ${cloudSectionHtml}
-    ${isLiveMode() ? `
-      <button type="button" id="leaveLiveToOfflineBtn" class="btn-ghost">Switch to Offline Pass-Around</button>
-    ` : `
+  const joinByCodeHtml = SessionStore.isCloudConfigured()
+    ? `
+      <form id="billsJoinRoomForm" class="bills-join-form" novalidate>
+        <label class="field-label" for="billsJoinCodeInput">Join a friend&apos;s Live Room by code</label>
+        <div class="member-input-row">
+          <input
+            id="billsJoinCodeInput"
+            class="text-input bills-join-code-input"
+            type="text"
+            maxlength="10"
+            autocomplete="off"
+            autocapitalize="characters"
+            placeholder="e.g. 8CK7U2"
+          >
+          <button type="submit" class="btn-primary">Join</button>
+        </div>
+        <p id="billsJoinError" class="field-error" role="alert" hidden></p>
+      </form>
+      <hr class="receipt-rule">
+    `
+    : "";
+
+  const currentRoomControlsHtml = isLiveMode()
+    ? `
+      <div class="dialog-action-grid">
+        <button type="button" id="newKeepSquadBtn" class="btn-primary btn-accent" ${state.participants.length === 0 ? "disabled" : ""}>New Bill (Keep Squad)</button>
+        <button type="button" id="leaveLiveToOfflineBtn" class="btn-ghost">Switch to Offline</button>
+      </div>
+      ${isLiveHost() ? `
+        <button type="button" id="deleteLiveRoomBillsBtn" class="btn-ghost btn-danger-ghost">Delete Current Room &amp; Start Fresh</button>
+      ` : ""}
+    `
+    : `
       <div class="dialog-action-grid">
         <button type="button" id="saveCurrentBillBtn" class="btn-primary">Save Current</button>
         <button type="button" id="newKeepSquadBtn" class="btn-primary btn-accent" ${state.participants.length === 0 ? "disabled" : ""}>New Bill (Keep Squad)</button>
       </div>
       <button type="button" id="newBlankBillBtn" class="btn-ghost">Start Fresh Blank Bill</button>
-    `}
+    `;
+
+  body.innerHTML = `
+    ${cloudSectionHtml}
+    ${currentRoomControlsHtml}
+    <hr class="receipt-rule">
+    ${joinByCodeHtml}
     <div class="squad-meta-row">
       <span>Local history (${archive.length}/20)</span>
       <span>Offline storage</span>
@@ -3333,12 +3432,14 @@ async function subscribeCurrentLiveRoom(roomId) {
   );
 }
 
-function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass-Around mode.") {
+function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass-Around mode.", options = {}) {
   unsubscribeLiveRoom();
   pendingJoinLookup = null;
   pendingJoinLoading = false;
   pendingJoinError = "";
   hostEmergencyEditMode = false;
+  tayaRerollUnlocked = false;
+  payAmountManuallyEdited = false;
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
@@ -3354,7 +3455,18 @@ function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass
   payRefDraft = "";
   payFormError = "";
 
-  state = normalize(SessionStore.adapters.local.load({ ignoreUrlRoom: true }));
+  if (options.startBlank) {
+    const prevLocal = SessionStore.adapters.local.load({ ignoreUrlRoom: true });
+    if (prevLocal && ((prevLocal.participants && prevLocal.participants.length > 0) || (prevLocal.items && prevLocal.items.length > 0))) {
+      SessionStore.archiveRecent(prevLocal);
+    }
+    memberDraft = "";
+    memberFormError = "";
+    quickEqualDraft = "";
+    state = normalize(createBlankSession());
+  } else {
+    state = normalize(SessionStore.adapters.local.load({ ignoreUrlRoom: true }));
+  }
   syncUrlRoomCode(state.roomCode);
   showToast(toastMessage);
   render({ popStamp: true });
@@ -3448,6 +3560,8 @@ async function enterLiveRoom(roomId, options = {}) {
   pendingJoinLoading = false;
   pendingJoinError = "";
   hostEmergencyEditMode = false;
+  tayaRerollUnlocked = false;
+  payAmountManuallyEdited = false;
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
@@ -3755,24 +3869,40 @@ function handleHostReleaseSeat(participantId) {
   );
 }
 
-function handleDeleteLiveRoomAndWipe() {
-  if (!isLiveHost()) return;
+function handleDeleteLiveRoomAndWipe(targetRoomId = null, targetTitle = "", triggerEl = null, armedLabel = "Tap again to delete") {
+  const isActiveRoom = !targetRoomId || (isLiveMode() && state.liveRoomId === targetRoomId);
+  const roomId = isActiveRoom ? state.liveRoomId : targetRoomId;
+  if (!roomId) return;
+  if (isActiveRoom && !isLiveHost()) return;
+  if (!isActiveRoom) {
+    const ownedTab = myTabsCache.find((t) => t.id === roomId && authUser && t.host_uid === authUser.id);
+    if (!ownedTab) return;
+  }
+
+  const label = targetTitle || (isActiveRoom ? state.title : "this live room");
   confirmTap(
-    "delete-live-room",
-    "Delete this live room and permanently wipe all room QR images? Tap again.",
+    `delete-live-room-${roomId}`,
+    `Delete "${label}" and wipe its QR images? Tap again to confirm.`,
     () => {
-      runLockedAction("delete-live-room", async () => {
+      runLockedAction(`delete-live-room-${roomId}`, async () => {
         try {
-          const roomId = state.liveRoomId;
           await SessionStore.adapters.cloud.deleteRoomAndWipe(roomId);
+          myTabsCache = myTabsCache.filter((t) => t.id !== roomId);
           await loadHostPerks();
           SoundFX.playClick();
-          leaveLiveRoomToPassAround("Live room deleted and wallet QRs wiped.");
+          if (isActiveRoom) {
+            leaveLiveRoomToPassAround("Live room deleted — ready for a fresh bill.", { startBlank: true });
+          } else {
+            renderBillsDialogBody();
+            showToast(`Deleted live room "${label}".`);
+          }
         } catch (err) {
           showToast(err.message || "Could not delete room.", "warn");
         }
       });
-    }
+    },
+    triggerEl,
+    armedLabel
   );
 }
 
@@ -4714,7 +4844,10 @@ function renderLobbyStage() {
           <span class="go-live-banner-title">Live Room &middot; #${escapeHtml(state.roomCode)}</span>
           <span class="go-live-banner-sub">${state.participants.filter((p) => p.userId).length}/${state.participants.length} joined on phones</span>
         </div>
-        <button type="button" id="openInviteLobbyBtn" class="btn-primary btn-accent btn-micro">Invite QR</button>
+        <div class="live-room-bar-actions">
+          <button type="button" id="openInviteLobbyBtn" class="btn-primary btn-accent btn-micro">Invite QR</button>
+          ${isLiveHost() ? `<button type="button" id="deleteLiveLobbyBtn" class="btn-ghost btn-micro btn-danger-ghost" aria-label="Delete Live Room and restart" ${isLiveWriteBlocked() ? "disabled" : ""}>Delete</button>` : ""}
+        </div>
       </div>
     `
     : SessionStore.isCloudConfigured()
@@ -4918,15 +5051,22 @@ function renderRouletteStage() {
 
   const displayCandidate = currentTaya || payers[0];
   const isCrowned = Boolean(currentTaya);
-  const tayaLocked = isTayaPickerLocked(state);
-  const drumCaption = tayaLocked
-    ? "TAYA LOCKED · SETTLING IN PROGRESS"
-    : isCrowned
-      ? "CROWNED TAYA"
-      : `${payers.length} ELIGIBLE PAYERS · READY`;
+  const tayaAutoLocked = isTayaPickerLocked(state);
+  const isBillSettled = Boolean(state.items.length > 0 && calculateShares(state).allSettled);
+  const tayaBlocked = isBillSettled || isTayaRerollBlocked(state);
+  const canManageTaya = !isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked());
+  const drumCaption = isBillSettled
+    ? "BILL SETTLED · TAYA FINALIZED"
+    : tayaBlocked
+      ? "TAYA LOCKED · SETTLING IN PROGRESS"
+      : tayaAutoLocked
+        ? "REROLL UNLOCKED · READY TO SPIN"
+        : isCrowned
+          ? "CROWNED TAYA"
+          : `${payers.length} ELIGIBLE PAYERS · READY`;
 
-  const canOperateRoulette = !tayaLocked && (!isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()));
-  const canDirectPick = (!tayaLocked || hostEmergencyEditMode) && (!isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()));
+  const canOperateRoulette = !tayaBlocked && canManageTaya;
+  const canDirectPick = !tayaBlocked && canManageTaya;
   const directPickButtons = payers
     .map((p) => {
       const selected = p.id === state.tayaId;
@@ -4947,21 +5087,39 @@ function renderRouletteStage() {
     })
     .join("");
 
+  const lockBannerHtml = tayaAutoLocked || isBillSettled
+    ? `
+      <div class="taya-locked-banner ${!tayaBlocked ? "is-unlocked" : ""}" role="status">
+        <div class="taya-locked-info">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.5" stroke="currentColor" stroke-width="1.45"/>
+            <path d="${tayaBlocked ? "M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" : "M5.4 7.2V5.3a2.6 2.6 0 0 1 4.9-1.2"}" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+          </svg>
+          <span>${isBillSettled
+            ? `<strong>${escapeHtml(displayCandidate.name)}</strong> is finalized as Taya (bill settled).`
+            : tayaBlocked
+              ? `<strong>${escapeHtml(displayCandidate.name)}</strong> is locked while settling.`
+              : hasActivePayments(state)
+                ? `Reroll unlocked — changing Taya clears existing payments.`
+                : `Reroll unlocked — spin or pick a new Taya.`
+          }</span>
+        </div>
+        ${!isBillSettled && canManageTaya ? `
+          <button type="button" id="toggleTayaRerollLockBtn" class="btn-ghost btn-micro">
+            ${tayaBlocked ? "Unlock Reroll" : "Re-Lock"}
+          </button>
+        ` : ""}
+      </div>
+    `
+    : "";
+
   return `
     <div>
-      <h1 class="stage-heading">${tayaLocked ? "Taya Locked" : "Pick the Taya"}</h1>
-      <p class="stage-subcopy">${tayaLocked ? "Taya cannot be re-spun once items are encoded or payments are being settled." : canOperateRoulette ? "Spin the drum to decide who fronts the bill, or tap a name to assign directly." : "Waiting for the Host or Taya to spin the drum — results sync live."}</p>
+      <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
+      <p class="stage-subcopy">${isBillSettled ? "This bill is already settled, so Taya is finalized." : tayaBlocked ? "Locked so nobody accidentally re-spins while settling. Need to switch? Tap Unlock Reroll below." : canOperateRoulette ? "Spin the drum to decide who fronts the bill, or tap a name to assign directly." : "Waiting for the Host or Taya to spin the drum — results sync live."}</p>
     </div>
 
-    ${tayaLocked ? `
-      <div class="taya-locked-banner" role="status">
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <rect x="3.2" y="7.2" width="9.6" height="6.6" rx="1.5" stroke="currentColor" stroke-width="1.45"/>
-          <path d="M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
-        </svg>
-        <span><strong>${escapeHtml(displayCandidate.name)}</strong> is locked in as Taya while settling.</span>
-      </div>
-    ` : ""}
+    ${lockBannerHtml}
 
     <div class="roulette-drum">
       <div class="drum-window ${isCrowned ? "is-crowned" : ""}" id="drumWindow">
@@ -4975,12 +5133,12 @@ function renderRouletteStage() {
       </div>
 
       <button type="button" id="spinDrumBtn" class="btn-primary btn-accent drum-spin-btn" ${!canOperateRoulette ? "disabled" : ""}>
-        ${tayaLocked ? "Taya Locked" : isCrowned ? "Spin Again" : "Spin the Drum"}
+        ${tayaBlocked ? "Taya Locked" : isCrowned ? "Spin Again" : "Spin the Drum"}
       </button>
     </div>
 
     <div class="direct-pick-section">
-      <span class="field-label">${tayaLocked ? "Squad payers (locked while settling)" : "Or 1-tap direct pick"}</span>
+      <span class="field-label">${tayaBlocked ? "Squad payers (locked while settling)" : "Or 1-tap direct pick"}</span>
       <div class="direct-pick-grid" id="directPickGrid">
         ${directPickButtons}
       </div>
@@ -4990,11 +5148,27 @@ function renderRouletteStage() {
   `;
 }
 
+function renderPendingTayaHandoffBannerHtml() {
+  if (!isLiveMode() || !isLiveHost() || !state.tayaId) return "";
+  const designatedTaya = getParticipant(state.tayaId);
+  if (!designatedTaya || !designatedTaya.userId || state.tayaUid === designatedTaya.userId) return "";
+  return `
+    <div class="taya-handoff-banner" role="status">
+      <div class="go-live-banner-text">
+        <span class="go-live-banner-title">${escapeHtml(designatedTaya.name)} joined as Taya</span>
+        <span class="go-live-banner-sub">Tap to hand over encoding &amp; payment approvals.</span>
+      </div>
+      <button type="button" id="inlineTayaHandoffBtn" class="btn-primary btn-accent btn-micro" ${isLiveWriteBlocked() ? "disabled" : ""}>Confirm Handoff</button>
+    </div>
+  `;
+}
+
 function renderTayaEntryStage() {
   const taya = getParticipant(state.tayaId);
   const tayaName = taya ? taya.name : "Taya";
   const canEdit = isViewerTaya();
   const totals = computeBillTotals(state);
+  const handoffBannerHtml = renderPendingTayaHandoffBannerHtml();
 
   const itemsListHtml = state.items.length === 0
     ? `
@@ -5049,18 +5223,26 @@ function renderTayaEntryStage() {
     `;
 
   if (!canEdit) {
+    const waitingCopy = isLiveMode()
+      ? (state.tayaId && state.myParticipantId === state.tayaId && authUser && state.tayaUid !== authUser.id)
+        ? `You were picked as Taya! Ask the Host to tap <strong>Confirm Handoff</strong> so you can encode items.`
+        : `Waiting for <strong>${escapeHtml(tayaName)}</strong> to finish encoding&hellip; Items appear here live as they&apos;re added.`
+      : `Waiting for <strong>${escapeHtml(tayaName)}</strong> to finish encoding... Switch <strong>Viewing as</strong> above if you are ${escapeHtml(tayaName)}.`;
+
     return `
       <div>
         <h1 class="stage-heading">Receipt Preview</h1>
         <p class="stage-subcopy">Only the Taya can add or edit items and charges.</p>
       </div>
 
+      ${handoffBannerHtml}
+
       <div class="waiting-banner" role="status">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.6"/>
           <path d="M10 6.2V10.3L12.7 11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        <span>Waiting for <strong>${escapeHtml(tayaName)}</strong> to finish encoding... Switch <strong>Viewing as</strong> above if you are ${escapeHtml(tayaName)}.</span>
+        <span>${waitingCopy}</span>
       </div>
 
       ${itemsListHtml}
@@ -5088,6 +5270,8 @@ function renderTayaEntryStage() {
       <h1 class="stage-heading">Encode Receipt</h1>
       <p class="stage-subcopy">Add each dish from the bill, then set optional VAT, service charge, or promo.</p>
     </div>
+
+    ${handoffBannerHtml}
 
     <form id="itemForm" class="encode-card ${isEditing ? "is-editing" : ""}" novalidate>
       <div class="encode-card-header">
@@ -5702,13 +5886,16 @@ function renderMemberRepaymentSection(calc) {
     `;
   }
 
-  // Pre-fill input with remaining - pendingPaid when switching viewer or after claims change
+  // Keep repayment input synced to live balance unless the user manually typed a partial amount
   if (payDraftViewerId !== viewerShare.id) {
     payDraftViewerId = viewerShare.id;
     payAmountDraft = unsubmittedMax.toFixed(2);
+    payAmountManuallyEdited = false;
     payMethodDraft = getDefaultPayMethodForWallet();
     payRefDraft = "";
     payFormError = "";
+  } else if (!payAmountManuallyEdited) {
+    payAmountDraft = unsubmittedMax.toFixed(2);
   }
 
   const maxAttr = Math.max(0.01, unsubmittedMax).toFixed(2);
@@ -6122,6 +6309,8 @@ function renderClaimSettleStage(calc) {
       ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost">&larr; Edit Bill</button>` : ""}
     </div>
 
+    ${renderPendingTayaHandoffBannerHtml()}
+
     ${renderPersonalShareCard(calc)}
 
     ${receiptReadyTopHtml}
@@ -6218,6 +6407,14 @@ function bindLobbyEvents() {
     openInviteLobbyBtn.addEventListener("click", () => {
       SoundFX.playClick();
       openInviteDialog();
+    });
+  }
+
+  const deleteLiveLobbyBtn = document.getElementById("deleteLiveLobbyBtn");
+  if (deleteLiveLobbyBtn) {
+    deleteLiveLobbyBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      handleDeleteLiveRoomAndWipe(null, "", deleteLiveLobbyBtn, "Confirm?");
     });
   }
 
@@ -6321,6 +6518,24 @@ function bindRouletteEvents() {
     spinBtn.addEventListener("click", requestRouletteSpin);
   }
 
+  const toggleLockBtn = document.getElementById("toggleTayaRerollLockBtn");
+  if (toggleLockBtn) {
+    toggleLockBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      tayaRerollUnlocked = !tayaRerollUnlocked;
+      if (tayaRerollUnlocked) {
+        showToast(
+          hasActivePayments(state)
+            ? "Reroll unlocked — changing Taya will clear existing payments."
+            : "Reroll unlocked — spin or pick a new Taya."
+        );
+      } else {
+        showToast("Taya re-locked.");
+      }
+      render();
+    });
+  }
+
   const goEncodeBtn = document.getElementById("goToEncodeBtn");
   if (goEncodeBtn) {
     goEncodeBtn.addEventListener("click", () => goToStage("taya-entry"));
@@ -6337,6 +6552,14 @@ function bindRouletteEvents() {
 }
 
 function bindTayaEntryEvents() {
+  const inlineHandoffBtn = document.getElementById("inlineTayaHandoffBtn");
+  if (inlineHandoffBtn && state.tayaId) {
+    inlineHandoffBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      crownTaya(state.tayaId, false, false);
+    });
+  }
+
   if (!isViewerTaya()) return;
 
   const form = document.getElementById("itemForm");
@@ -6563,6 +6786,14 @@ function bindClaimSettleEvents() {
     guestUpgradeBtn.addEventListener("click", handleGuestSaveWithGoogle);
   }
 
+  const inlineHandoffBtn = document.getElementById("inlineTayaHandoffBtn");
+  if (inlineHandoffBtn && state.tayaId) {
+    inlineHandoffBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      crownTaya(state.tayaId, false, false);
+    });
+  }
+
   const toggleLockClaimsBtn = document.getElementById("toggleLockClaimsBtn");
   if (toggleLockClaimsBtn) {
     toggleLockClaimsBtn.addEventListener("click", handleToggleClaimsLocked);
@@ -6726,6 +6957,7 @@ function bindClaimSettleEvents() {
     if (payAmountIn) {
       payAmountIn.addEventListener("input", (event) => {
         payAmountDraft = event.target.value;
+        payAmountManuallyEdited = true;
         if (payFormError) {
           payFormError = "";
           payAmountIn.setAttribute("aria-invalid", "false");
@@ -7566,6 +7798,7 @@ function goToStage(stage, options = {}) {
   if (stage === state.currentStep) return;
 
   cancelRouletteSpin();
+  tayaRerollUnlocked = false;
   if (isLiveMode() && (isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()) {
     scheduleLiveRoomFieldsSync({ current_step: stage }, true);
   }
@@ -7638,7 +7871,7 @@ function initEventListeners() {
     btn.addEventListener("click", () => closeDialogById(btn.dataset.closeDialog));
   });
 
-  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog"].forEach((dlgId) => {
+  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog", "guideDialog"].forEach((dlgId) => {
     const dlg = document.getElementById(dlgId);
     if (!dlg) return;
     // Light dismiss when clicking backdrop
@@ -7782,7 +8015,7 @@ function initEventListeners() {
         return;
       }
       if (btn.id === "deleteRoomWipeBtn") {
-        handleDeleteLiveRoomAndWipe();
+        handleDeleteLiveRoomAndWipe(null, "", btn, "Tap again to delete");
       }
     });
   }
@@ -7801,11 +8034,37 @@ function initEventListeners() {
 
   const billsBody = document.getElementById("billsDialogBody");
   if (billsBody) {
+    billsBody.addEventListener("submit", (event) => {
+      if (event.target.id !== "billsJoinRoomForm") return;
+      event.preventDefault();
+      const input = document.getElementById("billsJoinCodeInput");
+      const errEl = document.getElementById("billsJoinError");
+      const clean = String(input ? input.value : "").trim().toUpperCase().replace(/^RCV-/, "").replace(/[^A-Z0-9]/g, "");
+      if (!/^[A-Z0-9]{6}$/.test(clean)) {
+        if (errEl) {
+          errEl.textContent = "Enter a 6-character Live Room code (e.g. 8CK7U2).";
+          errEl.hidden = false;
+        }
+        return;
+      }
+      if (errEl) errEl.hidden = true;
+      closeDialogById("billsDialog");
+      openLiveRoomByCode(clean);
+    });
+
     billsBody.addEventListener("click", (event) => {
       const btn = event.target.closest("button");
       if (!btn || btn.disabled) return;
       if (btn.id === "leaveLiveToOfflineBtn") {
         leaveLiveRoomToPassAround();
+        return;
+      }
+      if (btn.id === "deleteLiveRoomBillsBtn") {
+        handleDeleteLiveRoomAndWipe(null, "", btn, "Tap again to delete");
+        return;
+      }
+      if (btn.dataset.deleteLiveTabId) {
+        handleDeleteLiveRoomAndWipe(btn.dataset.deleteLiveTabId, btn.dataset.deleteLiveTabTitle || "", btn, "Del?");
         return;
       }
       if (btn.id === "openAuthFromTabsBtn") {
@@ -7858,7 +8117,9 @@ function initEventListeners() {
                 showToast(err.message || "Could not delete account.", "warn");
               }
             });
-          }
+          },
+          btn,
+          "Confirm Delete?"
         );
         return;
       }
@@ -7893,7 +8154,7 @@ function initEventListeners() {
       const billAction = btn.dataset.billAction;
       const billId = btn.dataset.id;
       if (billAction === "open" && billId) handleRestoreArchivedBill(billId);
-      if (billAction === "delete" && billId) handleDeleteArchivedBill(billId);
+      if (billAction === "delete" && billId) handleDeleteArchivedBill(billId, btn);
     });
   }
 
@@ -7914,7 +8175,10 @@ function initEventListeners() {
   resetBtn.addEventListener("click", () => {
     SoundFX.playClick();
     if (isLiveMode()) {
-      confirmTap("leave-live-room", "Leave this Live Room and return to offline Pass-Around? Tap again.", () => {
+      const liveResetMsg = isLiveHost()
+        ? "Leave Live Room to offline? Tap again (or open Receipts to delete room)."
+        : "Leave this Live Room and return to offline Pass-Around? Tap again.";
+      confirmTap("leave-live-room", liveResetMsg, () => {
         leaveLiveRoomToPassAround("Left Live Room — back in offline Pass-Around.");
       });
       return;
@@ -8233,9 +8497,9 @@ function getGuideContextMeta() {
     return {
       key: "roulette",
       title: "Right now: Stage 2 · Pick Taya",
-      text: isTayaPickerLocked(state)
-        ? "Taya is locked while settling this bill. Tap Next or Settle in the dock to continue."
-        : "Spin the drum or 1-tap a friend's name to pick who fronts the bill. Libre members are automatically exempt."
+      text: isTayaRerollBlocked(state)
+        ? "Taya is locked while settling so nobody accidentally re-spins. Tap Unlock Reroll if the squad decides to switch."
+        : "Spin the drum (or Spin Again) or 1-tap a friend's name to pick who fronts the bill. Libre members are automatically exempt."
     };
   }
   if (state.currentStep === "taya-entry") {
@@ -8270,8 +8534,8 @@ function renderGuideDialogBody() {
     {
       id: "roulette",
       num: "2",
-      title: "Roulette — Pick & Lock Taya",
-      desc: "Spin or 1-tap assign the Taya (person fronting the bill). Once items are added, Taya locks so nobody can accidentally re-spin during settlement."
+      title: "Roulette — Pick & Reroll Taya",
+      desc: "Spin or 1-tap assign the Taya (person fronting the bill)—reroll freely before claiming starts. Once settling begins, Taya locks against accidental taps, with an Unlock Reroll toggle if the squad wants to switch."
     },
     {
       id: "taya-entry",

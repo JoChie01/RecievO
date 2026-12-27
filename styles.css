@@ -248,6 +248,10 @@ button:disabled {
   max-width: 190px;
 }
 
+.role-bar.is-settled-offline .role-select-wrap {
+  max-width: none;
+}
+
 .role-select {
   appearance: none;
   -webkit-appearance: none;
@@ -2286,6 +2290,38 @@ button:disabled {
   display: block;
   font-size: 0.78rem;
   color: var(--ink-secondary);
+}
+
+.export-actions-grid.has-native-share .export-share-primary {
+  grid-column: 1 / -1;
+}
+
+.receipt-ready-rule {
+  border: 0;
+  border-top: 1px dashed rgba(20, 108, 66, 0.28);
+  margin: 2px 0 0;
+}
+
+.receipt-ready-status {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--accent-green-text);
+  letter-spacing: 0.01em;
+}
+
+.receipt-exit-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.export-exit-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  font-size: 0.86rem;
 }
 
 .export-locked-box {

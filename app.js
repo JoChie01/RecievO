@@ -3010,9 +3010,12 @@ function archiveCurrentSession(silent = false) {
   return saved;
 }
 
-function handleNewBillKeepSquad() {
+function handleNewBillKeepSquad(options = {}) {
   const wasLive = isLiveMode();
-  archiveCurrentSession(true);
+  if (!wasLive) {
+    archiveCurrentSession(true);
+  }
+  markOnboarded();
   const idMap = new Map();
   const keptParticipants = state.participants.map((p) => {
     const nextId = wasLive ? makeId("p") : p.id;
@@ -3038,10 +3041,14 @@ function handleNewBillKeepSquad() {
   resetLiveRuntimeState();
   cancelRouletteSpin();
   cleanupActiveTear();
+  memberDraft = "";
+  memberFormError = "";
+  quickEqualDraft = "";
   clearItemEditing(false);
   closeWalletForm();
   payDraftViewerId = null;
   payAmountDraft = "";
+  payAmountManuallyEdited = false;
   payRefDraft = "";
   payFormError = "";
 
@@ -3051,13 +3058,53 @@ function handleNewBillKeepSquad() {
   fresh.activeViewerId = keptTayaId || (keptParticipants[0]?.id ?? null);
   fresh.tayaWallets = keptWallets;
   fresh.selectedWalletId = keptWallets[0]?.id ?? null;
-  fresh.currentStep = keptTayaId ? "taya-entry" : "lobby";
+  fresh.currentStep = options.openInLobby ? "lobby" : (keptTayaId ? "taya-entry" : "lobby");
 
   state = normalize(fresh);
-  syncUrlRoomCode(state.roomCode);
+  // Clear ?room= when disconnecting from a Live Room; keep room code clean in offline mode
+  syncUrlRoomCode(wasLive ? null : state.roomCode);
   closeDialogById("billsDialog");
   SoundFX.playClick();
-  showToast(`Started new bill #${state.roomCode} with ${keptParticipants.length} squad members.`);
+  showToast(
+    options.openInLobby
+      ? `Next round ready with ${keptParticipants.length} squad members.`
+      : `Started new bill #${state.roomCode} with ${keptParticipants.length} squad members.`
+  );
+  render({ popStamp: true });
+}
+
+function handleSettledBackToLobby() {
+  const wasLive = isLiveMode();
+  const wasHost = isLiveHost();
+  if (!wasLive) {
+    archiveCurrentSession(true);
+  }
+  markOnboarded();
+  resetLiveRuntimeState();
+  cancelRouletteSpin();
+  cleanupActiveTear();
+  memberDraft = "";
+  memberFormError = "";
+  quickEqualDraft = "";
+  clearItemEditing(false);
+  closeWalletForm();
+  payDraftViewerId = null;
+  payAmountDraft = "";
+  payAmountManuallyEdited = false;
+  payRefDraft = "";
+  payFormError = "";
+
+  state = normalize(createBlankSession());
+  // Explicitly strip ?room= via history.replaceState when leaving a Live Room
+  syncUrlRoomCode(wasLive ? null : state.roomCode);
+  closeDialogById("billsDialog");
+  closeDialogById("inviteDialog");
+  SoundFX.playClick();
+  showToast(
+    wasLive
+      ? (wasHost ? "Back in Lobby · your Live Room stays saved in Live Tabs." : "Back in Lobby · you can still reopen that Live Room anytime.")
+      : "Saved to Saved Receipts · fresh Lobby ready."
+  );
   render({ popStamp: true });
 }
 
@@ -4100,8 +4147,7 @@ function openQrZoomDialog(walletId) {
   }
 }
 
-function handleDownloadReceiptPng() {
-  const calc = calculateShares(state);
+function buildReceiptPngCanvas(calc = calculateShares(state)) {
   const taya = getParticipant(state.tayaId);
   const width = 440;
   const lineH = 22;
@@ -4125,16 +4171,13 @@ function handleDownloadReceiptPng() {
   canvas.width = width * dpr;
   canvas.height = height * dpr;
   const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    showToast("Canvas export unavailable.", "warn");
-    return;
-  }
+  if (!ctx) return null;
 
   ctx.scale(dpr, dpr);
   ctx.fillStyle = "#f8f6f1";
   ctx.fillRect(0, 0, width, height);
 
-  // Top & bottom dark accent bars
+  // Top dark & orange accent bars
   ctx.fillStyle = "#151514";
   ctx.fillRect(0, 0, width, 8);
   ctx.fillStyle = "#ea4c1f";
@@ -4255,6 +4298,70 @@ function handleDownloadReceiptPng() {
   ctx.font = "500 11px 'IBM Plex Mono', monospace";
   ctx.textAlign = "center";
   ctx.fillText(`RECEIVO SPLIT FAIR · #${state.roomCode}`, width / 2, y + 6);
+  return canvas;
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve) => {
+    if (!canvas || typeof canvas.toBlob !== "function") {
+      resolve(null);
+      return;
+    }
+    canvas.toBlob((blob) => resolve(blob || null), "image/png");
+  });
+}
+
+function canUseNativeShare() {
+  return typeof navigator !== "undefined" && typeof navigator.share === "function";
+}
+
+async function handleShareSettledReceipt(triggerEl = null) {
+  if (!canUseNativeShare()) {
+    handleCopyGroupChatSummary(triggerEl);
+    return;
+  }
+  const calc = calculateShares(state);
+  const shareTitle = `${state.title} (#${state.roomCode})`;
+  const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · All settled via ReceivO`;
+  const fullSummary = buildGroupChatSummary(state, calc);
+  const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
+
+  try {
+    const canvas = buildReceiptPngCanvas(calc);
+    const blob = await canvasToPngBlob(canvas);
+    if (blob && typeof File === "function" && typeof navigator.canShare === "function") {
+      const file = new File([blob], filename, { type: "image/png" });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: shareTitle,
+          text: shortText
+        });
+        SoundFX.playClick();
+        showToast("Shared receipt!");
+        return;
+      }
+    }
+
+    await navigator.share({
+      title: shareTitle,
+      text: fullSummary
+    });
+    SoundFX.playClick();
+    showToast("Shared receipt summary!");
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    showToast("Could not open share sheet — use Copy Text or Save PNG.", "warn");
+  }
+}
+
+function handleDownloadReceiptPng() {
+  const calc = calculateShares(state);
+  const canvas = buildReceiptPngCanvas(calc);
+  if (!canvas) {
+    showToast("Canvas export unavailable.", "warn");
+    return;
+  }
 
   const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
   const triggerBlobDownload = (blob) => {
@@ -4271,23 +4378,10 @@ function handleDownloadReceiptPng() {
   };
 
   if (typeof canvas.toBlob === "function") {
-    canvas.toBlob(async (blob) => {
+    canvas.toBlob((blob) => {
       if (!blob) {
         showToast("Could not generate receipt PNG.", "warn");
         return;
-      }
-      try {
-        if (typeof File === "function" && navigator.share && navigator.canShare) {
-          const file = new File([blob], filename, { type: "image/png" });
-          if (navigator.canShare({ files: [file] })) {
-            await navigator.share({ files: [file], title: `${state.title} (#${state.roomCode})` });
-            SoundFX.playClick();
-            showToast("Shared thermal receipt PNG!");
-            return;
-          }
-        }
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
       }
       triggerBlobDownload(blob);
     }, "image/png");
@@ -4658,7 +4752,14 @@ function getDockConfig(session, calc = null) {
    9. Rendering (Role Bar, Stamp, Stages 1-4B, Gliding Dock)
    -------------------------------------------------------------------------- */
 
-function renderRoleBar() {
+function isSessionSettled(session = state, calc = null) {
+  if (!session || !Array.isArray(session.items) || session.items.length === 0) return false;
+  const summary = calc || calculateShares(session);
+  return Boolean(summary && (summary.allSettled || summary.hostCovered));
+}
+
+function renderRoleBar(calc = null) {
+  const roleBar = document.getElementById("roleBar");
   const led = document.getElementById("roleLed");
   const roleLabel = document.getElementById("roleLabel");
   const selectWrap = document.getElementById("roleSelectWrap");
@@ -4680,6 +4781,8 @@ function renderRoleBar() {
   }
 
   const live = isLiveMode();
+  const isSettledOffline = !live && !pendingJoinLookup && isSessionSettled(state, calc);
+  if (roleBar) roleBar.classList.toggle("is-settled-offline", isSettledOffline);
   if (roleLabel) roleLabel.hidden = live;
   if (selectWrap) selectWrap.hidden = live;
   if (liveSeatBadge) {
@@ -4695,7 +4798,7 @@ function renderRoleBar() {
     liveStatusText.textContent = liveConnectionStatus === "connected" ? "Live" : "Reconnecting\u2026";
   }
   if (goLiveTopBtn) {
-    goLiveTopBtn.hidden = live || Boolean(pendingJoinLookup) || !SessionStore.isCloudConfigured();
+    goLiveTopBtn.hidden = live || isSettledOffline || Boolean(pendingJoinLookup) || !SessionStore.isCloudConfigured();
   }
   if (inviteRoomBtn) {
     inviteRoomBtn.hidden = !live;
@@ -4835,7 +4938,7 @@ function renderLobbyStage() {
         class="title-input"
         type="text"
         maxlength="48"
-        value="${escapeHtml(state.title)}"
+        value="${state.title === "Barkada Receipt" ? "" : escapeHtml(state.title)}"
         aria-label="Receipt title"
         placeholder="Barkada Receipt"
         ${!canEditLobby ? "readonly" : ""}
@@ -6234,9 +6337,38 @@ function renderClaimSettleStage(calc) {
     : "";
 
   const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const canNativeShare = canUseNativeShare();
+  const showNextRoundBtn = !live || isLiveHost();
+  const exitStatusCopy = live
+    ? "Saved in Live Tabs &middot; friends can still open this link"
+    : "Auto-saved to Saved Receipts";
+  const backLobbyLabel = live && !isLiveHost()
+    ? "Back to Lobby"
+    : "New Receipt &middot; Back to Lobby";
+
+  const shareBtnSvg = `
+    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <circle cx="13.2" cy="4.2" r="2" stroke="currentColor" stroke-width="1.6"/>
+      <circle cx="4.8" cy="9" r="2" stroke="currentColor" stroke-width="1.6"/>
+      <circle cx="13.2" cy="13.8" r="2" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M6.6 8L11.4 5.2M6.6 10L11.4 12.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </svg>
+  `;
+  const copyBtnSvg = `
+    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </svg>
+  `;
+  const pngBtnSvg = `
+    <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+
   const receiptReadyTopHtml = isBillDone
     ? `
-      <section class="receipt-ready-card" aria-label="Final receipt export">
+      <section class="receipt-ready-card" aria-label="Final receipt export and next steps">
         <div class="receipt-ready-head">
           <div>
             <span class="receipt-ready-title">Bill Complete &middot; Receipt Ready</span>
@@ -6244,30 +6376,44 @@ function renderClaimSettleStage(calc) {
           </div>
           <span class="pill-tag" data-tone="libre">Settled</span>
         </div>
-        <div class="export-actions-grid">
-          <button type="button" class="btn-primary btn-accent export-summary-btn" data-export-action="copy-text">
-            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
-              <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-            </svg>
+        <div class="export-actions-grid ${canNativeShare ? "has-native-share" : ""}">
+          ${canNativeShare ? `
+            <button type="button" class="btn-primary btn-accent export-summary-btn export-share-primary" data-export-action="share-receipt">
+              ${shareBtnSvg}
+              <span>Share</span>
+            </button>
+          ` : ""}
+          <button type="button" class="${canNativeShare ? "btn-primary" : "btn-primary btn-accent"} export-summary-btn" data-export-action="copy-text">
+            ${copyBtnSvg}
             <span>Copy Text</span>
           </button>
-          <button type="button" class="btn-primary export-summary-btn" data-export-action="save-png">
-            <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-              <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+          <button type="button" class="${canNativeShare ? "btn-ghost" : "btn-primary"} export-summary-btn" data-export-action="save-png">
+            ${pngBtnSvg}
             <span>Save PNG</span>
           </button>
+        </div>
+        <hr class="receipt-ready-rule">
+        <p class="receipt-ready-status">${exitStatusCopy}</p>
+        <div class="receipt-exit-actions">
+          ${showNextRoundBtn ? `<button type="button" id="settledNextRoundBtn" class="btn-primary export-exit-btn" data-settled-exit="next-round">Same Squad, Next Round</button>` : ""}
+          <button type="button" id="settledBackLobbyBtn" class="btn-ghost export-exit-btn" data-settled-exit="back-lobby">${backLobbyLabel}</button>
         </div>
       </section>
     `
     : "";
 
+  const stageHeadingText = isBillDone ? "Receipt Settled" : "Claim &amp; Settle";
+  const stageSubcopyHtml = isBillDone
+    ? "Everyone&apos;s paid up. Share the summary or start a new bill."
+    : live
+      ? `Locked to <strong>${escapeHtml(viewerName)}</strong>&apos;s seat &middot; live sync active.`
+      : `Tap what <strong>${escapeHtml(viewerName)}</strong> ate. Switch <strong>Viewing as</strong> above for each friend.`;
+
   return `
     <div class="stage-header-bar">
       <div>
-        <h1 class="stage-heading">Claim &amp; Settle</h1>
-        <p class="stage-subcopy">${live ? `Locked to <strong>${escapeHtml(viewerName)}</strong>&apos;s seat &middot; live sync active.` : `Tap what <strong>${escapeHtml(viewerName)}</strong> ate. Switch <strong>Viewing as</strong> above for each friend.`}</p>
+        <h1 class="stage-heading">${stageHeadingText}</h1>
+        <p class="stage-subcopy">${stageSubcopyHtml}</p>
       </div>
       ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost">&larr; Edit Bill</button>` : ""}
     </div>
@@ -6329,18 +6475,19 @@ function renderClaimSettleStage(calc) {
     ${renderPaymentLogSection()}
 
     ${isBillDone ? `
-      <div class="export-actions-grid">
+      <div class="export-actions-grid ${canNativeShare ? "has-native-share" : ""}">
+        ${canNativeShare ? `
+          <button type="button" id="shareSummaryBtn" class="btn-primary btn-accent export-summary-btn export-share-primary" data-export-action="share-receipt">
+            ${shareBtnSvg}
+            <span>Share</span>
+          </button>
+        ` : ""}
         <button type="button" id="copySummaryBtn" class="btn-primary export-summary-btn" data-export-action="copy-text">
-          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-            <rect x="6" y="6" width="9" height="9" rx="1.6" stroke="currentColor" stroke-width="1.6"/>
-            <path d="M12 6V4.2A1.2 1.2 0 0 0 10.8 3H4.2A1.2 1.2 0 0 0 3 4.2V10.8A1.2 1.2 0 0 0 4.2 12H6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
+          ${copyBtnSvg}
           <span>Copy Text</span>
         </button>
         <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" data-export-action="save-png">
-          <svg viewBox="0 0 18 18" fill="none" aria-hidden="true">
-            <path d="M9 3V11.5M5.8 8.3L9 11.5L12.2 8.3M3.5 14.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
+          ${pngBtnSvg}
           <span>Save PNG</span>
         </button>
       </div>
@@ -6391,7 +6538,7 @@ function bindLobbyEvents() {
     titleInput.addEventListener("change", (event) => {
       const cleaned = event.target.value.trim();
       state.title = cleaned || "Barkada Receipt";
-      event.target.value = state.title;
+      event.target.value = cleaned;
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ title: state.title }, true);
     });
@@ -6958,8 +7105,19 @@ function bindClaimSettleEvents() {
 
   document.querySelectorAll("button[data-export-action]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (btn.dataset.exportAction === "share-receipt") handleShareSettledReceipt(btn);
       if (btn.dataset.exportAction === "copy-text") handleCopyGroupChatSummary(btn);
       if (btn.dataset.exportAction === "save-png") handleDownloadReceiptPng();
+    });
+  });
+
+  document.querySelectorAll("button[data-settled-exit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.settledExit === "next-round") {
+        handleNewBillKeepSquad({ openInLobby: true });
+      } else if (btn.dataset.settledExit === "back-lobby") {
+        handleSettledBackToLobby();
+      }
     });
   });
 }
@@ -7010,22 +7168,25 @@ function renderReceiptBody(calc = null) {
 }
 
 function renderChrome(calc = null, options = {}) {
-  renderRoleBar();
+  renderRoleBar(calc);
   renderStamp(Boolean(options.popStamp), calc);
   renderDock(calc);
 }
 
 function render(options = {}) {
   state = normalize(state);
+  const calc = state.currentStep === "claiming-settle" ? calculateShares(state) : null;
   if (!options.skipSave) {
     const savedOk = saveSession(state);
     if (!savedOk && !isLiveMode() && !storageQuotaWarned) {
       storageQuotaWarned = true;
       showToast("Browser storage is full — delete old saved bills or export a JSON backup.", "warn", 5000);
     }
+    // Auto-archive 100% settled offline bills into Saved Receipts (deduplicated by state.id)
+    if (!isLiveMode() && calc && (calc.allSettled || calc.hostCovered)) {
+      archiveCurrentSession(true);
+    }
   }
-
-  const calc = state.currentStep === "claiming-settle" ? calculateShares(state) : null;
 
   const activeEl = document.activeElement;
   const preservedId = options.focusId ?? (activeEl && activeEl.id ? activeEl.id : null);

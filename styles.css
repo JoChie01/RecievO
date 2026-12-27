@@ -349,10 +349,30 @@ button:disabled {
   top: calc(max(12px, env(safe-area-inset-top)) + 58px);
   left: 12px;
   right: 12px;
+  bottom: auto;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
   z-index: var(--z-toast);
   display: flex;
   justify-content: center;
   pointer-events: none;
+}
+
+@supports selector(:popover-open) {
+  .toast-region[popover]:not(:popover-open) {
+    display: none;
+  }
+}
+
+.is-confirm-armed {
+  background: #c83d13 !important;
+  border-color: #c83d13 !important;
+  color: #ffffff !important;
 }
 
 .toast {
@@ -2117,7 +2137,9 @@ button:disabled {
 .taya-locked-banner {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: #f3efe6;
@@ -2126,11 +2148,57 @@ button:disabled {
   color: var(--ink-secondary);
 }
 
+.taya-locked-banner.is-unlocked {
+  background: #fff4ec;
+  border-color: rgba(200, 61, 19, 0.35);
+  color: var(--ink-primary);
+}
+
+.taya-locked-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
 .taya-locked-banner svg {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
   color: var(--accent-orange-btn);
+}
+
+/* Inline Host Taya Handoff Callout (Live Stages 3-4) */
+.taya-handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: #fff4ec;
+  border: 1px solid rgba(200, 61, 19, 0.35);
+}
+
+/* Join Live Room by Code Form inside My Tabs Dialog */
+.bills-join-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bills-join-code-input {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.bills-join-code-input::placeholder {
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 /* Top Compact Wallet Card & QR Thumbnail Trigger */
@@ -3972,11 +4040,19 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface-paper-tint);
+}
+
+.live-room-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* Messenger / Viber / IG In-App WebView Detector Banner (Slice 10) */
@@ -4973,6 +5049,7 @@ body.is-landing-open .printer-dock-wrap {
   .identity-strip,
   .go-live-banner,
   .live-room-bar,
+  .taya-handoff-banner,
   .webview-banner,
   .live-guard-bar,
   .guest-upgrade-strip {

@@ -139,7 +139,7 @@
             <span class="landing-step-num" aria-hidden="true">2</span>
             <div class="landing-step-body">
               <h3>Pick the Taya in Roulette</h3>
-              <p>Spin the drum to decide who fronts the merchant bill&mdash;or 1-tap assign whoever already paid. Libre friends are automatically exempt. Once items are added, Taya locks so nobody accidentally re-spins while settling.</p>
+              <p>Spin the drum to decide who fronts the merchant bill&mdash;reroll freely before claiming starts, or 1-tap assign whoever already paid. Libre friends are automatically exempt, and once settling begins, Taya auto-locks (with an intentional <strong>Unlock Reroll</strong> switch if the squad wants to change).</p>
             </div>
           </li>
           <li class="landing-step-row">
@@ -269,8 +269,8 @@
     </div>
   </header>
 
-  <!-- Non-blocking Toast Banner -->
-  <div class="toast-region" aria-live="polite" aria-atomic="true">
+  <!-- Non-blocking Toast Banner (Top-Layer popover so toasts appear above open dialogs) -->
+  <div id="toastRegion" class="toast-region" popover="manual" aria-live="polite" aria-atomic="true">
     <div id="toast" class="toast" role="status" hidden></div>
   </div>
 

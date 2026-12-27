@@ -89,6 +89,7 @@ def check_static_and_security() -> int:
     expect('name="referrer" content="no-referrer"' in html, "Missing no-referrer meta tag")
     expect("apple-touch-icon.png" in html, "Missing apple-touch-icon link")
     expect('id="landingView"' in html and 'id="guideDialog"' in html and 'id="helpGuideBtn"' in html, "Missing Landing Page or How-to Guide elements in index.html")
+    expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
     expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
 
@@ -121,7 +122,10 @@ def check_static_and_security() -> int:
     expect("items_cleanup_invalid_claims_after_update" in schema, "schema.sql missing atomic item claim cleanup trigger")
     expect("expires_at <= now()" in schema, "schema.sql missing expired-room claim lock check")
     expect("stripLiveMetadataForOffline" in app and "resetLiveRuntimeState" in app, "app.js missing offline teardown helpers")
-    expect("isTayaPickerLocked" in app and "handleToggleSingleQtyClaim" in app, "app.js missing Taya lock & single-item claim helpers")
+    expect("isTayaPickerLocked" in app and "isTayaRerollBlocked" in app and "handleToggleSingleQtyClaim" in app, "app.js missing Taya lock/reroll & single-item claim helpers")
+    expect("toggleTayaRerollLockBtn" in app and "deleteLiveRoomBillsBtn" in app and "deleteLiveLobbyBtn" in app, "app.js missing v2.7 reroll unlock & accessible room delete controls")
+    expect("billsJoinRoomForm" in app and "inlineTayaHandoffBtn" in app and "payAmountManuallyEdited" in app, "app.js missing v2.7 join-by-code, inline handoff & live pay sync")
+    expect('"inviteDialog", "guideDialog"' in app, "app.js must light-dismiss guideDialog on backdrop click")
     expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
     expect("shouldShowLandingOnBoot" in app and "openGuideDialog" in app and "handleJoinFromLanding" in app, "app.js missing Landing / Guide functions")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
@@ -151,6 +155,10 @@ def check_static_and_security() -> int:
     expect(
         re.search(r"\.identity-strip-select\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
         ".identity-strip-select must use font-size: 16px to prevent iOS Safari zoom",
+    )
+    expect(
+        re.search(r"\.bills-join-code-input\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
+        ".bills-join-code-input must use font-size: 16px to prevent iOS Safari zoom",
     )
 
     m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
@@ -195,7 +203,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     lock_block = app_src[app_src.index("const inFlightActions = new Set();") : app_src.index("function flashButtonCopied(")]
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
-    taya_lock_block = app_src[app_src.index("function isTayaPickerLocked(") : app_src.index("function requestRouletteSpin(")]
+    taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
 
     suite_js = f"""
 const _log = (typeof console !== "undefined" && typeof console.log === "function")
@@ -276,6 +284,8 @@ globalThis.fetch = fetch;
 {lock_block}
 {helper_block}
 {strip_block}
+var tayaRerollUnlocked = false;
+var hostEmergencyEditMode = false;
 {taya_lock_block}
 
 function makeSession(o) {{
@@ -480,12 +490,25 @@ test("U12 stripLiveMetadataForOffline strips cloud session & signed QR URLs clea
   eq(off.tayaWallets[0].qrDataUrl, "");
 }});
 
-test("U13 isTayaPickerLocked unlocks before encoding and locks once items or payments exist", () => {{
+test("U13 isTayaPickerLocked allows reroll until claims or active payments exist & respects unlock toggle", () => {{
+  tayaRerollUnlocked = false;
+  hostEmergencyEditMode = false;
   eq(isTayaPickerLocked(makeSession({{ tayaId: null, items: [], payments: [] }})), false);
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [] }})), false);
-  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [{{ id: "i1", name: "Ramen", qty: 1, price: 125, splitMode: "qty", claims: [] }}], payments: [] }})), true);
+  // Encoded items with zero claims still allow free rerolling
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [{{ id: "i1", name: "Ramen", qty: 1, price: 125, splitMode: "qty", claims: [] }}], payments: [] }})), false);
+  // Once any item is claimed, Taya auto-locks against accidental re-spins
+  var claimedSess = makeSession({{ tayaId: "p1", items: [{{ id: "i1", name: "Ramen", qty: 1, price: 125, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}] }}], payments: [] }});
+  eq(isTayaPickerLocked(claimedSess), true);
+  eq(isTayaRerollBlocked(claimedSess), true);
+  // Intentional Unlock Reroll unblocks Stage 2 without mutating auto-lock predicate
+  tayaRerollUnlocked = true;
+  eq(isTayaRerollBlocked(claimedSess), false);
+  tayaRerollUnlocked = false;
+  // Pending/verified payments lock Taya; voided/declined payments do not
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "pending" }}] }})), true);
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "voided" }}] }})), false);
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "declined" }}] }})), false);
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===

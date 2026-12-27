@@ -88,6 +88,7 @@ def check_static_and_security() -> int:
     )
     expect('name="referrer" content="no-referrer"' in html, "Missing no-referrer meta tag")
     expect("apple-touch-icon.png" in html, "Missing apple-touch-icon link")
+    expect('id="landingView"' in html and 'id="guideDialog"' in html and 'id="helpGuideBtn"' in html, "Missing Landing Page or How-to Guide elements in index.html")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
     expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
 
@@ -122,6 +123,7 @@ def check_static_and_security() -> int:
     expect("stripLiveMetadataForOffline" in app and "resetLiveRuntimeState" in app, "app.js missing offline teardown helpers")
     expect("isTayaPickerLocked" in app and "handleToggleSingleQtyClaim" in app, "app.js missing Taya lock & single-item claim helpers")
     expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
+    expect("shouldShowLandingOnBoot" in app and "openGuideDialog" in app and "handleJoinFromLanding" in app, "app.js missing Landing / Guide functions")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
 
     # 4. Template XSS & security headers

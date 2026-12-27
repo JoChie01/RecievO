@@ -11,6 +11,7 @@ const ARCHIVE_KEY = "receivo_v1_4_archive";
 const LEGACY_ARCHIVE_KEY = "receivo_v1_2_archive";
 const MUTE_KEY = "receivo_muted";
 const SPLASH_SEEN_KEY = "receivo_splash_seen";
+const LANDING_SEEN_KEY = "receivo_landing_seen_v1";
 const PENDING_GOLIVE_KEY = "receivo_pending_golive";
 const MAX_QR_FILE_BYTES = 5 * 1024 * 1024;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -147,6 +148,14 @@ function createDemoSession() {
         claims: [
           { participantId: "p1", slots: 1, claimedByUserId: null }
         ]
+      },
+      {
+        id: "i3",
+        name: "Calamansi Iced Tea",
+        qty: 1,
+        price: 120,
+        splitMode: "qty",
+        claims: []
       }
     ],
     payments: [
@@ -8030,7 +8039,296 @@ function initEventListeners() {
     inFlightActions.clear();
   });
 
+  // Landing Page & Persistent In-App How-To Guide (v2.5)
+  const helpGuideBtn = document.getElementById("helpGuideBtn");
+  if (helpGuideBtn) {
+    helpGuideBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      openGuideDialog();
+    });
+  }
+
+  const brandHomeBtn = document.getElementById("brandHomeBtn");
+  if (brandHomeBtn) {
+    brandHomeBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      openLandingView();
+    });
+  }
+
+  ["landingStartTopBtn", "landingStartBtn", "landingStartBottomBtn"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.addEventListener("click", () => {
+        SoundFX.playClick();
+        closeLandingView(true);
+        const inp = document.getElementById("memberNameInput");
+        if (inp) inp.focus();
+      });
+    }
+  });
+
+  ["landingDemoTopBtn", "landingDemoBtn", "landingDemoBottomBtn"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.addEventListener("click", () => {
+        SoundFX.playClick();
+        handleStartDemoExperience();
+      });
+    }
+  });
+
+  const landingJoinForm = document.getElementById("landingJoinForm");
+  if (landingJoinForm) {
+    landingJoinForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const input = document.getElementById("landingRoomCodeInput");
+      handleJoinFromLanding(input ? input.value : "");
+    });
+  }
+
+  const guideBody = document.getElementById("guideDialogBody");
+  if (guideBody) {
+    guideBody.addEventListener("click", (event) => {
+      const btn = event.target.closest("button");
+      if (!btn || btn.disabled) return;
+      if (btn.id === "guideOpenLandingBtn") {
+        closeDialogById("guideDialog");
+        openLandingView();
+        return;
+      }
+      if (btn.id === "guideLoadDemoBtn") {
+        if (state.participants.length > 0 || state.items.length > 0) {
+          confirmTap(
+            "guide-load-demo",
+            "Save current bill to history and open the Demo Dinner? Tap again.",
+            () => {
+              closeDialogById("guideDialog");
+              handleStartDemoExperience();
+            }
+          );
+          return;
+        }
+        closeDialogById("guideDialog");
+        handleStartDemoExperience();
+      }
+    });
+  }
+
   attachHorizontalSwipe();
+}
+
+/* --------------------------------------------------------------------------
+   11B. Landing Page, Demo Walkthrough & Context-Aware In-App Guide (v2.5)
+   -------------------------------------------------------------------------- */
+
+function hasSeenLanding() {
+  try {
+    return localStorage.getItem(LANDING_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markLandingSeen() {
+  try {
+    localStorage.setItem(LANDING_SEEN_KEY, "1");
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+function shouldShowLandingOnBoot() {
+  if (hasSeenLanding()) return false;
+  if (readLiveRoomCodeFromUrl()) return false;
+  const params = new URLSearchParams(window.location.search);
+  const hash = window.location.hash || "";
+  if (params.has("code") || params.get("golive") === "1" || /(access_token|refresh_token|type=magiclink|error=)/i.test(hash)) {
+    return false;
+  }
+  if (state.participants.length > 0 || state.items.length > 0) return false;
+  return true;
+}
+
+function openLandingView() {
+  const el = document.getElementById("landingView");
+  if (!el) return;
+  const splash = document.getElementById("splashOverlay");
+  if (splash) {
+    splash.hidden = true;
+    splash.classList.remove("is-active");
+  }
+  el.hidden = false;
+  document.body.classList.add("is-landing-open");
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function closeLandingView(markSeen = true) {
+  const el = document.getElementById("landingView");
+  if (markSeen) markLandingSeen();
+  if (el) el.hidden = true;
+  document.body.classList.remove("is-landing-open");
+  render();
+  requestAnimationFrame(() => {
+    updateDockPillGeometry();
+    syncPrinterThroatGeometry();
+  });
+}
+
+function handleStartDemoExperience() {
+  if (isLiveMode()) {
+    resetLiveRuntimeState();
+  } else if (state.participants.length > 0 || state.items.length > 0) {
+    archiveCurrentSession(true);
+  }
+  const demo = createDemoSession();
+  demo.currentStep = "claiming-settle";
+  state = normalize(demo);
+  syncUrlRoomCode(state.roomCode);
+  closeLandingView(true);
+  showToast("Demo Dinner loaded — tap Claim, Show QR, or tap ? anytime for the guide.", "default", 4200);
+  render({ popStamp: true });
+}
+
+function handleJoinFromLanding(rawInput) {
+  const errEl = document.getElementById("landingJoinError");
+  const clean = String(rawInput || "").trim().toUpperCase().replace(/^RCV-/, "").replace(/[^A-Z0-9]/g, "");
+  if (!/^[A-Z0-9]{6}$/.test(clean)) {
+    if (errEl) {
+      errEl.textContent = "Enter a 6-character Live Room code (e.g. 8CK7U2).";
+      errEl.hidden = false;
+    }
+    return;
+  }
+  if (!SessionStore.isCloudConfigured()) {
+    if (errEl) {
+      errEl.textContent = "Live rooms are not configured on this build.";
+      errEl.hidden = false;
+    }
+    return;
+  }
+  if (errEl) errEl.hidden = true;
+  closeLandingView(true);
+  openLiveRoomByCode(clean);
+}
+
+function getGuideContextMeta() {
+  if (pendingJoinLookup) {
+    return {
+      key: "join",
+      title: "Right now: Claim Your Seat",
+      text: "Tap your name on the list (or type your name if you're not listed) to join this Live Room with zero sign-up."
+    };
+  }
+  if (state.currentStep === "lobby") {
+    return {
+      key: "lobby",
+      title: "Right now: Stage 1 · Lobby",
+      text: isLiveMode()
+        ? "Tap Invite to show your room QR code so friends can join on their own phones. Toggle Libre on anyone being treated."
+        : "Add at least 2 friends below. Staying on one phone? Just press Next. Want everyone on their own phone? Tap Go Live."
+    };
+  }
+  if (state.currentStep === "roulette") {
+    return {
+      key: "roulette",
+      title: "Right now: Stage 2 · Pick Taya",
+      text: isTayaPickerLocked(state)
+        ? "Taya is locked while settling this bill. Tap Next or Settle in the dock to continue."
+        : "Spin the drum or 1-tap a friend's name to pick who fronts the bill. Libre members are automatically exempt."
+    };
+  }
+  if (state.currentStep === "taya-entry") {
+    return {
+      key: "taya-entry",
+      title: "Right now: Stage 3 · Encode Receipt",
+      text: isViewerTaya()
+        ? "Add each dish as Qty Slots (individual orders) or Shared Platter, add VAT / Service Charge / Promo, or use Quick Equal Split."
+        : "Waiting for Taya to finish encoding the receipt. Once items are added, Stage 4 (Settle) unlocks automatically."
+    };
+  }
+  return {
+    key: "claiming-settle",
+    title: "Right now: Stage 4 · Claim & Settle",
+    text: isViewerTaya()
+      ? "Add your GCash/Maya QR at the top, claim your items, and confirm incoming payments (or tap + Cash / Log Refund). Copy Text & Save PNG unlock once everyone settles."
+      : "Tap Claim on your items (tap twice to unlock & unclaim), grab Taya's QR or account details right at the top, and submit your payment."
+  };
+}
+
+function renderGuideDialogBody() {
+  const body = document.getElementById("guideDialogBody");
+  if (!body) return;
+  const ctx = getGuideContextMeta();
+  const steps = [
+    {
+      id: "lobby",
+      num: "1",
+      title: "Lobby — Add Squad & Libre",
+      desc: "Add everyone at the table. Toggle Libre for a birthday celebrant or treated guest—their share spreads evenly across paying friends. Tap Go Live for multi-phone sync."
+    },
+    {
+      id: "roulette",
+      num: "2",
+      title: "Roulette — Pick & Lock Taya",
+      desc: "Spin or 1-tap assign the Taya (person fronting the bill). Once items are added, Taya locks so nobody can accidentally re-spin during settlement."
+    },
+    {
+      id: "taya-entry",
+      num: "3",
+      title: "Encode — Items, Charges & Promos",
+      desc: "Use Qty Slots for individual items (1× Ramen, 3× Drinks) and Shared Platters for group dishes. Add VAT, Service Charge, Flat Fee, or Promos—or tap Quick Equal Split."
+    },
+    {
+      id: "claiming-settle",
+      num: "4",
+      title: "Settle — Top QR, Claim & Receipt PNG",
+      desc: "Taya's QR and account details sit right at the top. Single items use 1-tap Claim (auto-locked; tap twice to unclaim). Once all items & payments settle, Copy Text and Save PNG unlock automatically."
+    }
+  ];
+
+  body.innerHTML = `
+    <div class="guide-now-box">
+      <span class="guide-now-title">${escapeHtml(ctx.title)}</span>
+      <p class="guide-now-text">${escapeHtml(ctx.text)}</p>
+    </div>
+
+    <ol class="guide-step-list">
+      ${steps.map((s) => `
+        <li class="guide-step-item ${ctx.key === s.id ? "is-active" : ""}">
+          <span class="guide-step-badge" aria-hidden="true">${s.num}</span>
+          <div>
+            <span class="guide-step-title">${escapeHtml(s.title)}</span>
+            <p class="guide-step-desc">${escapeHtml(s.desc)}</p>
+          </div>
+        </li>
+      `).join("")}
+    </ol>
+
+    <hr class="receipt-rule">
+
+    <div class="guide-glossary">
+      <span><strong>Taya:</strong> The person who pays the restaurant and collects from everyone else.</span>
+      <span><strong>Libre:</strong> Treated friend (owes &#8369;0; their share splits evenly among payers).</span>
+      <span><strong>Option B Rounding:</strong> Shares round up to the nearest &#8369;0.01 so Taya is never shortchanged.</span>
+      <span><strong>Overpaid / Refund:</strong> If someone joins a shared dish late after you paid, Taya sees a Refund Due badge and can tap Log Refund.</span>
+      <span><strong>Offline vs Live:</strong> Offline Pass-Around saves only on your device; Live Rooms sync across phones via QR with zero guest login and auto-purge after 30 days.</span>
+    </div>
+
+    <div class="dialog-action-grid">
+      <button type="button" id="guideLoadDemoBtn" class="btn-primary btn-accent">Try Demo Dinner</button>
+      <button type="button" id="guideOpenLandingBtn" class="btn-ghost">Welcome Page</button>
+    </div>
+  `;
+}
+
+function openGuideDialog() {
+  const dlg = document.getElementById("guideDialog");
+  if (!dlg) return;
+  renderGuideDialogBody();
+  if (!dlg.open && typeof dlg.showModal === "function") {
+    dlg.showModal();
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -8101,7 +8399,11 @@ render();
 if (!readLiveRoomCodeFromUrl()) {
   syncUrlRoomCode(state.roomCode);
 }
-runSplashSequence();
+if (shouldShowLandingOnBoot()) {
+  openLandingView();
+} else {
+  runSplashSequence();
+}
 bootstrapHybridApp();
 
 if (

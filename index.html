@@ -39,6 +39,163 @@
     </div>
   </div>
 
+  <!-- First-Visit Thermal Landing Page (Auto-skipped for returning users & live ?room= links) -->
+  <section id="landingView" class="landing-view" aria-label="Welcome to ReceivO" hidden>
+    <div class="landing-shell">
+      <header class="landing-nav">
+        <div class="landing-brand">
+          <svg class="brand-monogram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <path fill="#f8f6f1" fill-rule="evenodd" d="M 10 14 Q 10 10 14 10 L 35 10 C 46.5 10 54 17.5 54 27 L 27 54 L 14 54 Q 10 54 10 50 Z M 29 18 A 9 9 0 1 0 29 36 A 9 9 0 1 0 29 18 Z" />
+            <path stroke="#ea4c1f" stroke-width="2.2" stroke-linecap="round" d="M 51.5 32.5 L 47 37 M 44 40 L 39.5 44.5 M 36.5 47.5 L 32 52" />
+            <path fill="#ea4c1f" d="M 57 30 L 57 53 Q 57 57 53 57 L 30 57 Z" />
+          </svg>
+          <span class="landing-wordmark">RECEIVO</span>
+        </div>
+        <nav class="landing-nav-actions" aria-label="Landing actions">
+          <a href="#landingHowItWorks" class="landing-nav-link">How it works</a>
+          <button type="button" id="landingDemoTopBtn" class="landing-btn-ghost">Try Demo</button>
+          <button type="button" id="landingStartTopBtn" class="btn-primary btn-accent landing-btn-sm">Start Splitting</button>
+        </nav>
+      </header>
+
+      <div class="landing-hero">
+        <div class="landing-hero-copy">
+          <h1 class="landing-h1">Split the barkada bill down to the centavo.</h1>
+          <p class="landing-lead">
+            Itemized claiming, proportional VAT &amp; service charge, Birthday <strong>Libre</strong> mode, and multi-wallet QR settlement&mdash;offline on one phone or live across the table.
+          </p>
+          <div class="landing-cta-row">
+            <button type="button" id="landingStartBtn" class="btn-primary btn-accent landing-cta-primary">Start a New Bill &rarr;</button>
+            <button type="button" id="landingDemoBtn" class="landing-cta-secondary">Try Demo Dinner</button>
+          </div>
+          <form id="landingJoinForm" class="landing-join-form" novalidate>
+            <label class="landing-join-label" for="landingRoomCodeInput">Have a Live Room code from a friend?</label>
+            <div class="landing-join-row">
+              <input
+                id="landingRoomCodeInput"
+                class="landing-join-input"
+                type="text"
+                maxlength="10"
+                autocomplete="off"
+                autocapitalize="characters"
+                placeholder="e.g. 8CK7U2"
+              >
+              <button type="submit" class="landing-join-btn">Join Room</button>
+            </div>
+            <p id="landingJoinError" class="landing-join-error" role="alert" hidden></p>
+          </form>
+        </div>
+
+        <aside class="landing-slip-wrap" aria-label="Example ReceivO split receipt">
+          <div class="landing-slip">
+            <div class="receipt-zigzag" aria-hidden="true"></div>
+            <div class="landing-slip-head">
+              <span class="landing-slip-brand">RECEIVO</span>
+              <span class="landing-slip-code">#RCV-DEMO</span>
+            </div>
+            <p class="landing-slip-title">Manam BGC Barkada Dinner</p>
+            <hr class="landing-slip-rule">
+            <ul class="landing-slip-lines">
+              <li><span>[SHRD] Crispy Sisig (L)</span><span>&#8369;485.00</span></li>
+              <li><span>[SHRD] Sinigang Short Rib</span><span>&#8369;695.00</span></li>
+              <li><span>[5x] Garlic Rice Platter</span><span>&#8369;325.00</span></li>
+              <li><span>[3x] Calamansi Shake</span><span>&#8369;375.00</span></li>
+            </ul>
+            <hr class="landing-slip-rule">
+            <ul class="landing-slip-meta">
+              <li><span>VAT 12% + SC 10% + Fee</span><span>+&#8369;488.60</span></li>
+              <li class="is-green"><span>Promo Discount</span><span>-&#8369;200.00</span></li>
+              <li class="is-total"><span>GRAND TOTAL</span><span>&#8369;2,168.60</span></li>
+            </ul>
+            <hr class="landing-slip-rule">
+            <ul class="landing-slip-shares">
+              <li><span>Alex <em class="landing-slip-tag is-taya">TAYA</em></span><span>&#8369;520.93</span></li>
+              <li><span>Sam <em class="landing-slip-tag is-paid">SETTLED</em></span><span>&#8369;660.13</span></li>
+              <li><span>Bea <em class="landing-slip-tag is-paid">SETTLED</em></span><span>&#8369;520.93</span></li>
+              <li><span>Carlo <em class="landing-slip-tag is-paid">SETTLED</em></span><span>&#8369;466.64</span></li>
+              <li><span>Marco <em class="landing-slip-tag is-paid">LIBRE</em></span><span>&#8369;0.00</span></li>
+            </ul>
+            <div class="landing-slip-stamp" aria-hidden="true">PAID &#9733; THANK YOU &#9733;</div>
+          </div>
+        </aside>
+      </div>
+
+      <section id="landingHowItWorks" class="landing-paper-section" aria-labelledby="landingHowHeading">
+        <div class="receipt-zigzag" aria-hidden="true"></div>
+        <div class="landing-paper-head">
+          <h2 id="landingHowHeading" class="landing-h2">How to use ReceivO from table to paid</h2>
+          <p class="landing-paper-sub">Four quick stages printed on one receipt. Swipe the paper or tap the bottom dock anytime.</p>
+        </div>
+
+        <ol class="landing-steps-list">
+          <li class="landing-step-row">
+            <span class="landing-step-num" aria-hidden="true">1</span>
+            <div class="landing-step-body">
+              <h3>Add your squad in Lobby</h3>
+              <p>Type everyone&apos;s name at the table. Celebrating someone&apos;s birthday? Toggle <strong>Libre</strong> on their name so their share splits evenly across the paying squad. Tap <strong>Go Live</strong> if everyone wants to join on their own phone.</p>
+            </div>
+          </li>
+          <li class="landing-step-row">
+            <span class="landing-step-num" aria-hidden="true">2</span>
+            <div class="landing-step-body">
+              <h3>Pick the Taya in Roulette</h3>
+              <p>Spin the drum to decide who fronts the merchant bill&mdash;or 1-tap assign whoever already paid. Libre friends are automatically exempt. Once items are added, Taya locks so nobody accidentally re-spins while settling.</p>
+            </div>
+          </li>
+          <li class="landing-step-row">
+            <span class="landing-step-num" aria-hidden="true">3</span>
+            <div class="landing-step-body">
+              <h3>Encode items, charges &amp; promos</h3>
+              <p>Enter dishes as <strong>Qty Slots</strong> (e.g. <code>1&times; Ramen</code> or <code>3&times; Iced Tea</code>) or <strong>Shared Platters</strong> (split equally among whoever joins), plus VAT, Service Charge, Flat Delivery Fee, and Promo discounts&mdash;or use <strong>Quick Equal Split</strong>.</p>
+            </div>
+          </li>
+          <li class="landing-step-row">
+            <span class="landing-step-num" aria-hidden="true">4</span>
+            <div class="landing-step-body">
+              <h3>Claim, scan QR &amp; settle</h3>
+              <p>Taya&apos;s GCash, Maya, or bank QR sits right at the top for 1-tap <strong>Show QR</strong> and <strong>Copy</strong>. Friends tap <strong>Claim</strong> on their orders (auto-locked so scrolling never unclaims; tap twice to unlock), submit repayments, and Taya confirms or logs refunds. Once settled, <strong>Copy Text</strong> and <strong>Save PNG</strong> unlock automatically.</p>
+            </div>
+          </li>
+        </ol>
+
+        <hr class="landing-slip-rule">
+
+        <div class="landing-modes-grid">
+          <div class="landing-mode-col">
+            <h3 class="landing-mode-title">Offline Pass-Around</h3>
+            <ul class="landing-mode-list">
+              <li>Zero sign-up &mdash; works instantly on one phone</li>
+              <li>Switch <strong>Viewing as</strong> for each friend to claim</li>
+              <li>Runs 100% locally, even in airplane mode</li>
+            </ul>
+          </div>
+          <div class="landing-mode-col">
+            <h3 class="landing-mode-title">Live Room (Multi-Phone)</h3>
+            <ul class="landing-mode-list">
+              <li>Only the Host signs in (Google or 6-digit Email Code)</li>
+              <li>Friends scan the Invite QR with zero login</li>
+              <li>Realtime sync + private 1-hour QR links + 30-day auto-purge</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="landing-paper-footer">
+          <button type="button" id="landingStartBottomBtn" class="btn-primary btn-accent">Start Splitting Now &rarr;</button>
+          <button type="button" id="landingDemoBottomBtn" class="btn-ghost">Explore Demo Dinner First</button>
+        </div>
+      </section>
+
+      <footer class="landing-footer">
+        <span>ReceivO &middot; Option B centavo-up rounding (never shorts the Taya)</span>
+        <span class="landing-footer-links">
+          <a href="./privacy.html" target="_blank" rel="noopener">Privacy</a>
+          &middot;
+          <a href="./terms.html" target="_blank" rel="noopener">Terms</a>
+        </span>
+      </footer>
+    </div>
+  </section>
+
   <!-- Top Floating Role Switcher -->
   <header class="role-bar-wrap">
     <div class="role-bar" id="roleBar">
@@ -72,6 +229,13 @@
             <path d="M9.5 10H11.5V12H9.5M12 12H14V14H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
           </svg>
           <span>Invite</span>
+        </button>
+        <button type="button" id="helpGuideBtn" class="icon-btn" aria-label="How to use ReceivO" title="How to use ReceivO">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.55"/>
+            <path d="M7.9 7.8C8.1 6.7 8.95 6 10.1 6C11.35 6 12.2 6.75 12.2 7.85C12.2 8.75 11.65 9.25 10.8 9.75C10.15 10.12 9.95 10.5 9.95 11.2V11.6" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+            <circle cx="10" cy="14" r="0.95" fill="currentColor"/>
+          </svg>
         </button>
         <button type="button" id="billsBtn" class="icon-btn" aria-label="My Tabs and Saved Receipts" title="My Tabs &amp; Saved Bills">
           <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -129,14 +293,14 @@
           <!-- Thermal Receipt Brand Header -->
           <div id="webviewBannerMount"></div>
           <div class="receipt-brand">
-            <div class="brand-lockup">
+            <button type="button" id="brandHomeBtn" class="brand-lockup brand-lockup-btn" aria-label="Open ReceivO welcome and guide page" title="Welcome &amp; How to use">
               <svg class="brand-monogram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
                 <path class="m-body" fill="#151514" fill-rule="evenodd" d="M 10 14 Q 10 10 14 10 L 35 10 C 46.5 10 54 17.5 54 27 L 27 54 L 14 54 Q 10 54 10 50 Z M 29 18 A 9 9 0 1 0 29 36 A 9 9 0 1 0 29 18 Z" />
                 <path class="m-perf" stroke="#ea4c1f" stroke-width="2.2" stroke-linecap="round" d="M 51.5 32.5 L 47 37 M 44 40 L 39.5 44.5 M 36.5 47.5 L 32 52" />
                 <path class="m-stub" fill="#ea4c1f" d="M 57 30 L 57 53 Q 57 57 53 57 L 30 57 Z" />
               </svg>
               <span class="brand-wordmark">RECEIVO</span>
-            </div>
+            </button>
             <div class="brand-meta">
               <span class="room-code" id="receiptRoomCode">#RCV-842</span>
               <span class="receipt-date" id="receiptDate"></span>
@@ -243,6 +407,24 @@
       </div>
     </div>
   </footer>
+
+  <!-- How to Use ReceivO: Interactive Context-Aware Guide Dialog -->
+  <dialog id="guideDialog" class="thermal-dialog" aria-labelledby="guideDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="guideDialogTitle" class="dialog-title">How to Use ReceivO</h2>
+          <p id="guideDialogSub" class="dialog-sub">Step-by-step walkthrough from table to paid.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="guideDialog" aria-label="Close guide">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="guideDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
 
   <!-- Native Dialogs: Saved Bills Archive & Tap-to-Zoom QR -->
   <dialog id="billsDialog" class="thermal-dialog" aria-labelledby="billsDialogTitle">

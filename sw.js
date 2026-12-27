@@ -5,7 +5,7 @@
    Network-first app shell with cache fallback; strict bypass for Supabase & CDN.
    ========================================================================== */
 
-const CACHE_NAME = "receivo-shell-v2-7";
+const CACHE_NAME = "receivo-shell-v2-8";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -56,11 +56,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: network-first so live ?room= & OAuth callbacks stay fresh,
+  // Navigation requests: network-first so live ?room=, ?app=1 & OAuth callbacks stay fresh,
   // falling back to cached index.html when completely offline.
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(() => caches.match("./index.html"))
+      fetch(request).catch(() =>
+        caches.match("./index.html", { ignoreSearch: true }).then((cached) => cached || caches.match("./"))
+      )
     );
     return;
   }

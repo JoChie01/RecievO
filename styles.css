@@ -243,7 +243,7 @@ button:disabled {
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 0;
+  min-width: 84px;
   flex: 1 1 auto;
   max-width: 190px;
 }
@@ -4305,7 +4305,7 @@ button:disabled {
 }
 
 @media (max-width: 480px) {
-  #replaySplashTopBtn {
+  .role-label {
     display: none;
   }
 
@@ -4335,10 +4335,6 @@ button:disabled {
 }
 
 @media (max-width: 390px) {
-  .role-label {
-    display: none;
-  }
-
   .go-live-pill {
     padding: 0 8px;
     font-size: 0.72rem;
@@ -4895,103 +4891,6 @@ body.is-landing-open .printer-dock-wrap {
 
 .landing-footer a {
   color: rgba(248, 246, 241, 0.85);
-}
-
-/* In-App Guide Sheet (? Dialog) */
-.guide-now-box {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: #fff4ec;
-  border: 1px solid rgba(200, 61, 19, 0.28);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.guide-now-title {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--accent-orange-btn);
-}
-
-.guide-now-text {
-  margin: 0;
-  font-size: 0.88rem;
-  line-height: 1.5;
-  color: var(--ink-primary);
-}
-
-.guide-step-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.guide-step-item {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-paper-elevated);
-}
-
-.guide-step-item.is-active {
-  border-color: var(--accent-orange-btn);
-  background: #fff9f5;
-}
-
-.guide-step-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  background: var(--ink-primary);
-  color: var(--ink-on-dark);
-  font-family: var(--font-mono);
-  font-size: 0.76rem;
-  font-weight: 700;
-}
-
-.guide-step-item.is-active .guide-step-badge {
-  background: var(--accent-orange-btn);
-}
-
-.guide-step-title {
-  display: block;
-  font-weight: 700;
-  font-size: 0.88rem;
-  margin-bottom: 2px;
-}
-
-.guide-step-desc {
-  margin: 0;
-  font-size: 0.82rem;
-  line-height: 1.48;
-  color: var(--ink-secondary);
-}
-
-.guide-glossary {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 0.82rem;
-  line-height: 1.48;
-  color: var(--ink-secondary);
-}
-
-.guide-glossary strong {
-  color: var(--ink-primary);
 }
 
 @media (max-width: 800px) {

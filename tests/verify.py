@@ -88,12 +88,14 @@ def check_static_and_security() -> int:
     )
     expect('name="referrer" content="no-referrer"' in html, "Missing no-referrer meta tag")
     expect("apple-touch-icon.png" in html, "Missing apple-touch-icon link")
-    expect('id="landingView"' in html and 'id="guideDialog"' in html and 'id="helpGuideBtn"' in html, "Missing Landing Page or How-to Guide elements in index.html")
+    expect('id="landingView"' in html and 'id="landingStartBtn"' in html, "Missing Landing Page elements in index.html")
+    expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
     expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
     expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
 
     # 2. PWA icons & Service Worker app shell assets
+    expect(manifest.get("start_url") == "./?app=1", 'manifest.json start_url must be "./?app=1" to bypass landing for PWA launches')
     expect(len(manifest.get("icons", [])) >= 2, "manifest.json must declare at least 2 icons")
     for icon in manifest["icons"]:
         expect((ROOT / icon["src"]).exists(), f"Missing manifest icon: {icon['src']}")
@@ -125,9 +127,10 @@ def check_static_and_security() -> int:
     expect("isTayaPickerLocked" in app and "isTayaRerollBlocked" in app and "handleToggleSingleQtyClaim" in app, "app.js missing Taya lock/reroll & single-item claim helpers")
     expect("toggleTayaRerollLockBtn" in app and "deleteLiveRoomBillsBtn" in app and "deleteLiveLobbyBtn" in app, "app.js missing v2.7 reroll unlock & accessible room delete controls")
     expect("billsJoinRoomForm" in app and "inlineTayaHandoffBtn" in app and "payAmountManuallyEdited" in app, "app.js missing v2.7 join-by-code, inline handoff & live pay sync")
-    expect('"inviteDialog", "guideDialog"' in app, "app.js must light-dismiss guideDialog on backdrop click")
+    expect("createDemoSession" not in app and "loadDemoBtn" not in app, "app.js must not contain createDemoSession or loadDemoBtn")
+    expect('const ONBOARDED_KEY = "receivo_onboarded";' in app and 'id="howItWorksBtn"' in app, "app.js missing receivo_onboarded key or Saved Receipts How it works button")
     expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
-    expect("shouldShowLandingOnBoot" in app and "openGuideDialog" in app and "handleJoinFromLanding" in app, "app.js missing Landing / Guide functions")
+    expect("shouldShowLandingOnBoot" in app and "hasExistingLocalReceiptData" in app and "hasLandingBypassParams" in app and "handleJoinFromLanding" in app, "app.js missing strict onboarding bypass helpers")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
 
     # 4. Template XSS & security headers
@@ -197,6 +200,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     supa_src = (ROOT / "supabase-client.js").read_text(encoding="utf-8")
     qr_src = (ROOT / "qr-svg.js").read_text(encoding="utf-8")
     cfg_src = (ROOT / "config.js").read_text(encoding="utf-8")
+    sw_src = (ROOT / "sw.js").read_text(encoding="utf-8")
 
     block1 = app_src[app_src.index("const SAFE_DATA_IMAGE_RE =") : app_src.index("function readRoomParamFromUrl(")]
     block2 = app_src[app_src.index("function makeId(") : app_src.index("let state = normalize(")]
@@ -204,6 +208,8 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
+    onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
+    onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
     suite_js = f"""
 const _log = (typeof console !== "undefined" && typeof console.log === "function")
@@ -239,7 +245,19 @@ function ok(cond, msg) {{
   if (!cond) throw new Error(msg || "expected truthy");
 }}
 
-// Minimal URL, window, localStorage & fetch shims for both Node and JSC
+// Minimal URL, URLSearchParams, window, localStorage & fetch shims for both Node and JSC
+var URLSearchParams = globalThis.URLSearchParams || function(search) {{
+  var map = {{}};
+  String(search || "").replace(/^\\?/, "").split("&").forEach(function(part) {{
+    if (!part) return;
+    var idx = part.indexOf("=");
+    var k = decodeURIComponent(idx >= 0 ? part.slice(0, idx) : part);
+    var v = decodeURIComponent(idx >= 0 ? part.slice(idx + 1) : "");
+    map[k] = v;
+  }});
+  this.get = function(k) {{ return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; }};
+  this.has = function(k) {{ return Object.prototype.hasOwnProperty.call(map, k); }};
+}};
 var URL = globalThis.URL || function(href) {{
   var m = String(href).match(/^(https?:)\\/\\/([^/?#]+)([^?#]*)(\\?[^#]*)?(#.*)?$/);
   if (!m) throw new Error("Invalid URL: " + href);
@@ -252,7 +270,7 @@ var URL = globalThis.URL || function(href) {{
   this.href = href;
   this.toString = function() {{ return this.href; }};
 }};
-var window = {{ location: {{ href: "https://receivo.app/" }} }};
+var window = {{ location: {{ href: "https://receivo.app/", search: "", hash: "" }} }};
 globalThis.window = window;
 
 var localStorageStore = {{}};
@@ -287,6 +305,8 @@ globalThis.fetch = fetch;
 var tayaRerollUnlocked = false;
 var hostEmergencyEditMode = false;
 {taya_lock_block}
+{onboard_keys_block}
+{onboard_block}
 
 function makeSession(o) {{
   return Object.assign({{
@@ -509,6 +529,45 @@ test("U13 isTayaPickerLocked allows reroll until claims or active payments exist
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "pending" }}] }})), true);
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "voided" }}] }})), false);
   eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "declined" }}] }})), false);
+}});
+
+test("U14 shouldShowLandingOnBoot enforces strict first-visit & URL/storage/auth bypass rules", () => {{
+  var resetStore = function() {{
+    Object.keys(localStorageStore).forEach(function(k) {{ delete localStorageStore[k]; }});
+  }};
+  resetStore();
+  // Fresh incognito on / -> shows landing
+  eq(shouldShowLandingOnBoot("", ""), true);
+  // Bypass URL params always skip landing
+  eq(shouldShowLandingOnBoot("?room=8CK7U2", ""), false);
+  eq(shouldShowLandingOnBoot("?room=RCV-842", ""), false);
+  eq(shouldShowLandingOnBoot("?app=1", ""), false);
+  eq(shouldShowLandingOnBoot("?golive=1", ""), false);
+  eq(shouldShowLandingOnBoot("?code=oauth123", ""), false);
+  eq(shouldShowLandingOnBoot("", "#access_token=abc"), false);
+  eq(shouldShowLandingOnBoot("", "#refresh_token=xyz"), false);
+  eq(shouldShowLandingOnBoot("", "#type=magiclink"), false);
+  // receivo_onboarded = 1 skips landing
+  localStorage.setItem("receivo_onboarded", "1");
+  eq(shouldShowLandingOnBoot("", ""), false);
+  resetStore();
+  // Any local receipt key (current or legacy) skips landing
+  ["receivo_v1_4_session", "receivo_v1_2_session"].forEach(function(k) {{
+    resetStore();
+    localStorage.setItem(k, '{{"id":"b1"}}');
+    eq(shouldShowLandingOnBoot("", ""), false, "should bypass for " + k);
+  }});
+  ["receivo_v1_4_archive", "receivo_v1_2_archive", "receivo_v1_4_recent"].forEach(function(k) {{
+    resetStore();
+    localStorage.setItem(k, '[{{"id":"b1"}}]');
+    eq(shouldShowLandingOnBoot("", ""), false, "should bypass for " + k);
+  }});
+  // Stored Supabase auth session skips landing
+  resetStore();
+  var sbRef = new URL(window.RECEIVO_CONFIG.SUPABASE_URL).hostname.split(".")[0];
+  localStorage.setItem("sb-" + sbRef + "-auth-token", '{{"access_token":"t"}}');
+  eq(shouldShowLandingOnBoot("", ""), false, "should bypass when Supabase auth token exists");
+  resetStore();
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
@@ -819,6 +878,48 @@ asyncTests.push(["F07 upsertItem propagates item_claims delete error when clearC
   }} catch (e) {{ threw = true; }}
   ok(threw, "upsertItem MUST reject if clearing invalidated claims fails");
   mockState.errors = {{}};
+}}]);
+
+asyncTests.push(["F08 sw.js serves cached ./index.html when offline for ./?app=1 and bypasses Supabase", async () => {{
+  var swListeners = {{}};
+  var swSelf = {{
+    location: {{ origin: "https://jochie01.github.io" }},
+    addEventListener: function(type, fn) {{ swListeners[type] = fn; }},
+    skipWaiting: function() {{}},
+    clients: {{ claim: function() {{}} }}
+  }};
+  var swCaches = {{
+    match: function(key) {{
+      if (key === "./index.html") return Promise.resolve({{ ok: true, status: 200, body: "CACHED_INDEX_HTML" }});
+      return Promise.resolve(undefined);
+    }},
+    open: function() {{ return Promise.resolve({{ addAll: function() {{ return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
+    keys: function() {{ return Promise.resolve([]); }},
+    delete: function() {{ return Promise.resolve(true); }}
+  }};
+  var offlineFetch = function() {{ return Promise.reject(new Error("offline")); }};
+  var runner = new Function("self", "caches", "fetch", "URL", "Response", {json.dumps(sw_src)});
+  runner(swSelf, swCaches, offlineFetch, URL, function(b, init) {{ this.body = b; this.status = init && init.status; }});
+
+  ok(typeof swListeners.fetch === "function", "sw.js registers fetch listener");
+
+  // 1. Offline navigate to ./?app=1 returns cached ./index.html
+  var navPromise = null;
+  swListeners.fetch({{
+    request: {{ method: "GET", mode: "navigate", url: "https://jochie01.github.io/RecievO/?app=1" }},
+    respondWith: function(p) {{ navPromise = p; }}
+  }});
+  ok(navPromise !== null, "sw.js intercepts navigate to ./?app=1");
+  var navRes = await navPromise;
+  eq(navRes.body, "CACHED_INDEX_HTML", "offline ./?app=1 falls back to cached ./index.html");
+
+  // 2. Supabase requests are never intercepted
+  var supaIntercepted = false;
+  swListeners.fetch({{
+    request: {{ method: "GET", mode: "cors", url: "https://badelrcjcbarzloebdzd.supabase.co/rest/v1/rooms" }},
+    respondWith: function() {{ supaIntercepted = true; }}
+  }});
+  eq(supaIntercepted, false, "sw.js must bypass Supabase API requests");
 }}]);
 
 (async () => {{

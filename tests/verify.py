@@ -946,6 +946,7 @@ asyncTests.push(["F07 upsertItem propagates item_claims delete error when clearC
 asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serves offline / & /?app=1, bypasses cross-origin", async () => {{
   var swListeners = {{}};
   var deletedCaches = [];
+  var precachedItems = [];
   var claimed = false;
   var skippedWaiting = false;
   var fetchLog = [];
@@ -962,7 +963,7 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
       if (k === "https://jochie01.github.io/RecievO/icon-192.png") return Promise.resolve({{ ok: true, status: 200, body: "CACHED_PNG" }});
       return Promise.resolve(undefined);
     }},
-    open: function() {{ return Promise.resolve({{ addAll: function() {{ return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
+    open: function() {{ return Promise.resolve({{ addAll: function(items) {{ precachedItems = items || []; return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
     keys: function() {{ return Promise.resolve(["receivo-shell-v2-6", "receivo-shell-v2-8", "receivo-shell-v2-9"]); }},
     delete: function(k) {{ deletedCaches.push(k); return Promise.resolve(true); }}
   }};
@@ -972,14 +973,16 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
     if (!onlineMode) return Promise.reject(new Error("offline"));
     return Promise.resolve({{ ok: true, status: 200, type: "basic", body: "FRESH_NET:" + url, clone: function() {{ return this; }} }});
   }};
-  var runner = new Function("self", "caches", "fetch", "URL", "Response", {json.dumps(sw_src)});
-  runner(swSelf, swCaches, swFetch, URL, function(b, init) {{ this.body = b; this.status = init && init.status; }});
+  var MockRequest = function(url, opts) {{ this.url = url; this.cache = opts && opts.cache; }};
+  var runner = new Function("self", "caches", "fetch", "URL", "Response", "Request", {json.dumps(sw_src)});
+  runner(swSelf, swCaches, swFetch, URL, function(b, init) {{ this.body = b; this.status = init && init.status; }}, MockRequest);
 
-  // 1. Install calls skipWaiting & Activate purges old caches + claims clients
+  // 1. Install precaches with cache: no-cache & calls skipWaiting; Activate purges old caches + claims clients
   var installDone = null;
   swListeners.install({{ waitUntil: function(p) {{ installDone = p; }} }});
   await installDone;
   ok(skippedWaiting === true, "sw.js install calls skipWaiting");
+  ok(precachedItems.length >= 10 && precachedItems.every((r) => r && r.cache === "no-cache"), "sw.js precaches with cache: no-cache");
 
   var activateDone = null;
   swListeners.activate({{ waitUntil: function(p) {{ activateDone = p; }} }});

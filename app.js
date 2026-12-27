@@ -12,6 +12,8 @@ const LEGACY_ARCHIVE_KEY = "receivo_v1_2_archive";
 const MUTE_KEY = "receivo_muted";
 const SPLASH_SEEN_KEY = "receivo_splash_seen";
 const ONBOARDED_KEY = "receivo_onboarded";
+const RELEASE_RESET_KEY = "receivo_release_v";
+const CURRENT_RELEASE = "2.2";
 const PENDING_GOLIVE_KEY = "receivo_pending_golive";
 const MAX_QR_FILE_BYTES = 5 * 1024 * 1024;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -765,8 +767,45 @@ function normalize(session) {
 }
 
 /* --------------------------------------------------------------------------
-   2. App Runtime State & Non-Blocking Two-Tap Confirm
+   2. One-Time Beta Reset, App Runtime State & Non-Blocking Two-Tap Confirm
    -------------------------------------------------------------------------- */
+
+function runOneTimeReleaseReset() {
+  try {
+    if (localStorage.getItem(RELEASE_RESET_KEY) === CURRENT_RELEASE) return false;
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (
+        key === STORAGE_KEY ||
+        key === LEGACY_STORAGE_KEY ||
+        key === ARCHIVE_KEY ||
+        key === LEGACY_ARCHIVE_KEY ||
+        key === RECENT_KEY ||
+        key === ONBOARDED_KEY ||
+        key === SPLASH_SEEN_KEY ||
+        key === "receivo_landing_seen_v1" ||
+        key.startsWith("receivo_v1_")
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Ignore individual key removal errors.
+      }
+    });
+    localStorage.setItem(RELEASE_RESET_KEY, CURRENT_RELEASE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+runOneTimeReleaseReset();
 
 let state = normalize(loadSession());
 let isMuted = loadMuted();
@@ -8305,8 +8344,8 @@ function shouldShowLandingOnBoot(search = window.location.search, hash = window.
   if (
     typeof window !== "undefined" &&
     window.ReceivoCloud &&
-    typeof window.ReceivoCloud.hasStoredAuthSession === "function" &&
-    window.ReceivoCloud.hasStoredAuthSession()
+    typeof window.ReceivoCloud.hasStoredPermanentAuthSession === "function" &&
+    window.ReceivoCloud.hasStoredPermanentAuthSession()
   ) {
     return false;
   }
@@ -8475,12 +8514,42 @@ if (initialShowLanding) {
 }
 bootstrapHybridApp();
 
+function isActiveAuthCallbackUrl(search = window.location.search, hash = window.location.hash) {
+  try {
+    const params = new URLSearchParams(search || "");
+    if (params.has("code")) return true;
+    if (/(?:access_token|refresh_token|type=magiclink|type=recovery)/i.test(hash || "")) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed query/hash.
+  }
+  return false;
+}
+
 if (
   typeof navigator !== "undefined" &&
   "serviceWorker" in navigator &&
   (window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
 ) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let refreshing = false;
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || refreshing) return;
+    if (isActiveAuthCallbackUrl()) return;
+    refreshing = true;
+    window.location.reload();
+  });
+
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        if (registration && typeof registration.update === "function") {
+          registration.update().catch(() => {});
+        }
+      })
+      .catch(() => {});
   });
 }

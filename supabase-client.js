@@ -53,6 +53,26 @@
     }
   }
 
+  function hasStoredPermanentAuthSession() {
+    try {
+      const { url } = getConfig();
+      if (!url) return false;
+      const ref = new URL(url).hostname.split(".")[0];
+      const raw = localStorage.getItem(`sb-${ref}-auth-token`);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      const user =
+        (parsed && parsed.user) ||
+        (parsed && parsed.currentSession && parsed.currentSession.user) ||
+        null;
+      if (!user) return false;
+      if (user.is_anonymous === true) return false;
+      return user.is_anonymous === false || Boolean(user.email);
+    } catch {
+      return false;
+    }
+  }
+
   function clearSignedUrlCache(prefix = "") {
     if (!prefix) {
       signedUrlCache.clear();
@@ -1035,6 +1055,7 @@
     isConfigured,
     getSignedQrOriginPrefix,
     hasStoredAuthSession,
+    hasStoredPermanentAuthSession,
     clearSignedUrlCache,
     getClient,
     getCurrentSession,

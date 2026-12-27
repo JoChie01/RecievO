@@ -107,6 +107,8 @@ def check_static_and_security() -> int:
         if entry != "./":
             expect((ROOT / entry).exists(), f"Missing APP_SHELL asset: {entry}")
     expect(".supabase.co" in sw and "jsdelivr.net" in sw, "sw.js must bypass Supabase & CDN")
+    expect('cache: "no-cache"' in sw and "self.skipWaiting()" in sw and "self.clients.claim()" in sw, "sw.js must use network-first no-cache + instant takeover")
+    expect('url.origin !== self.location.origin' in sw, "sw.js must bypass all cross-origin requests")
 
     # 3. Frontend <-> Supabase client <-> Postgres RPC linkage
     called = set(re.findall(r"ReceivoCloud\.([A-Za-z0-9_]+)", app))
@@ -129,6 +131,9 @@ def check_static_and_security() -> int:
     expect("billsJoinRoomForm" in app and "inlineTayaHandoffBtn" in app and "payAmountManuallyEdited" in app, "app.js missing v2.7 join-by-code, inline handoff & live pay sync")
     expect("createDemoSession" not in app and "loadDemoBtn" not in app, "app.js must not contain createDemoSession or loadDemoBtn")
     expect('const ONBOARDED_KEY = "receivo_onboarded";' in app and 'id="howItWorksBtn"' in app, "app.js missing receivo_onboarded key or Saved Receipts How it works button")
+    expect('const RELEASE_RESET_KEY = "receivo_release_v";' in app and 'const CURRENT_RELEASE = "2.2";' in app and "runOneTimeReleaseReset();" in app, "app.js missing one-time beta release reset")
+    expect("controllerchange" in app and "registration.update()" in app and "isActiveAuthCallbackUrl" in app, "app.js missing guarded SW auto-refresh on controllerchange")
+    expect("hasStoredPermanentAuthSession" in supa and "hasStoredPermanentAuthSession" in app, "Missing permanent vs anonymous auth session distinction")
     expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
     expect("shouldShowLandingOnBoot" in app and "hasExistingLocalReceiptData" in app and "hasLandingBypassParams" in app and "handleJoinFromLanding" in app, "app.js missing strict onboarding bypass helpers")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
@@ -203,7 +208,9 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     sw_src = (ROOT / "sw.js").read_text(encoding="utf-8")
 
     block1 = app_src[app_src.index("const SAFE_DATA_IMAGE_RE =") : app_src.index("function readRoomParamFromUrl(")]
-    block2 = app_src[app_src.index("function makeId(") : app_src.index("let state = normalize(")]
+    block2 = app_src[app_src.index("function makeId(") : app_src.index("function runOneTimeReleaseReset(")]
+    reset_block = app_src[app_src.index("function runOneTimeReleaseReset(") : app_src.index("runOneTimeReleaseReset();")]
+    auth_cb_block = app_src[app_src.index("function isActiveAuthCallbackUrl(") : app_src.index('if (\n  typeof navigator !== "undefined" &&\n  "serviceWorker" in navigator')]
     lock_block = app_src[app_src.index("const inFlightActions = new Set();") : app_src.index("function flashButtonCopied(")]
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
@@ -275,6 +282,8 @@ globalThis.window = window;
 
 var localStorageStore = {{}};
 var localStorage = {{
+  get length() {{ return Object.keys(localStorageStore).length; }},
+  key: function(i) {{ var keys = Object.keys(localStorageStore); return i >= 0 && i < keys.length ? keys[i] : null; }},
   getItem: function(k) {{ return Object.prototype.hasOwnProperty.call(localStorageStore, k) ? localStorageStore[k] : null; }},
   setItem: function(k, v) {{ localStorageStore[k] = String(v); }},
   removeItem: function(k) {{ delete localStorageStore[k]; }}
@@ -306,7 +315,9 @@ var tayaRerollUnlocked = false;
 var hostEmergencyEditMode = false;
 {taya_lock_block}
 {onboard_keys_block}
+{reset_block}
 {onboard_block}
+{auth_cb_block}
 
 function makeSession(o) {{
   return Object.assign({{
@@ -562,11 +573,63 @@ test("U14 shouldShowLandingOnBoot enforces strict first-visit & URL/storage/auth
     localStorage.setItem(k, '[{{"id":"b1"}}]');
     eq(shouldShowLandingOnBoot("", ""), false, "should bypass for " + k);
   }});
-  // Stored Supabase auth session skips landing
+  // Leftover anonymous guest auth session MUST STILL show landing on bare /
   resetStore();
   var sbRef = new URL(window.RECEIVO_CONFIG.SUPABASE_URL).hostname.split(".")[0];
-  localStorage.setItem("sb-" + sbRef + "-auth-token", '{{"access_token":"t"}}');
-  eq(shouldShowLandingOnBoot("", ""), false, "should bypass when Supabase auth token exists");
+  localStorage.setItem("sb-" + sbRef + "-auth-token", JSON.stringify({{ access_token: "t", user: {{ id: "anon1", is_anonymous: true }} }}));
+  eq(window.ReceivoCloud.hasStoredPermanentAuthSession(), false, "anonymous guest is not a permanent Host");
+  eq(shouldShowLandingOnBoot("", ""), true, "returning anonymous QR guest still sees landing on bare /");
+
+  // Signed-in permanent Host auth session skips landing
+  localStorage.setItem("sb-" + sbRef + "-auth-token", JSON.stringify({{ access_token: "t", user: {{ id: "host1", is_anonymous: false, email: "host@example.com" }} }}));
+  eq(window.ReceivoCloud.hasStoredPermanentAuthSession(), true, "permanent Google/email Host detected");
+  eq(shouldShowLandingOnBoot("", ""), false, "permanent Host bypasses landing");
+  resetStore();
+}});
+
+test("U15 runOneTimeReleaseReset clears stale beta storage once, keeps auth tokens & survives reload", () => {{
+  var resetStore = function() {{
+    Object.keys(localStorageStore).forEach(function(k) {{ delete localStorageStore[k]; }});
+  }};
+  resetStore();
+  var sbRef = new URL(window.RECEIVO_CONFIG.SUPABASE_URL).hostname.split(".")[0];
+  var authKey = "sb-" + sbRef + "-auth-token";
+  // Simulate returning beta tester with stale session, archive, recent, old onboarded & anonymous token
+  localStorage.setItem("receivo_v1_4_session", '{{"id":"old"}}');
+  localStorage.setItem("receivo_v1_4_archive", '[{{"id":"old"}}]');
+  localStorage.setItem("receivo_v1_4_recent", '[{{"id":"old"}}]');
+  localStorage.setItem("receivo_v1_0_custom", 'stale');
+  localStorage.setItem("receivo_onboarded", "1");
+  localStorage.setItem("receivo_landing_seen_v1", "1");
+  localStorage.setItem(authKey, JSON.stringify({{ access_token: "tok", user: {{ id: "g1", is_anonymous: true }} }}));
+
+  // First boot under release 2.2 runs reset once
+  eq(runOneTimeReleaseReset(), true);
+  eq(localStorage.getItem("receivo_release_v"), "2.2");
+  eq(localStorage.getItem("receivo_v1_4_session"), null);
+  eq(localStorage.getItem("receivo_v1_4_archive"), null);
+  eq(localStorage.getItem("receivo_v1_4_recent"), null);
+  eq(localStorage.getItem("receivo_v1_0_custom"), null);
+  eq(localStorage.getItem("receivo_onboarded"), null);
+  eq(localStorage.getItem("receivo_landing_seen_v1"), null);
+  ok(localStorage.getItem(authKey) !== null, "Supabase auth token preserved");
+  // Returning anonymous guest sees new landing page once
+  eq(shouldShowLandingOnBoot("", ""), true);
+
+  // User clicks Start Splitting and creates a new receipt; second boot must NOT wipe it
+  localStorage.setItem("receivo_onboarded", "1");
+  localStorage.setItem("receivo_v1_4_session", '{{"id":"fresh_bill"}}');
+  eq(runOneTimeReleaseReset(), false, "second boot is a no-op");
+  eq(localStorage.getItem("receivo_v1_4_session"), '{{"id":"fresh_bill"}}');
+  eq(shouldShowLandingOnBoot("", ""), false);
+
+  // Guarded controllerchange auth callback detector
+  eq(isActiveAuthCallbackUrl("?code=abc", ""), true);
+  eq(isActiveAuthCallbackUrl("", "#access_token=xyz"), true);
+  eq(isActiveAuthCallbackUrl("", "#refresh_token=xyz"), true);
+  eq(isActiveAuthCallbackUrl("", "#type=magiclink"), true);
+  eq(isActiveAuthCallbackUrl("?room=8CK7U2", ""), false);
+  eq(isActiveAuthCallbackUrl("", ""), false);
   resetStore();
 }});
 
@@ -880,46 +943,91 @@ asyncTests.push(["F07 upsertItem propagates item_claims delete error when clearC
   mockState.errors = {{}};
 }}]);
 
-asyncTests.push(["F08 sw.js serves cached ./index.html when offline for ./?app=1 and bypasses Supabase", async () => {{
+asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serves offline / & /?app=1, bypasses cross-origin", async () => {{
   var swListeners = {{}};
+  var deletedCaches = [];
+  var precachedItems = [];
+  var claimed = false;
+  var skippedWaiting = false;
+  var fetchLog = [];
   var swSelf = {{
     location: {{ origin: "https://jochie01.github.io" }},
     addEventListener: function(type, fn) {{ swListeners[type] = fn; }},
-    skipWaiting: function() {{}},
-    clients: {{ claim: function() {{}} }}
+    skipWaiting: function() {{ skippedWaiting = true; }},
+    clients: {{ claim: function() {{ claimed = true; return Promise.resolve(); }} }}
   }};
   var swCaches = {{
     match: function(key) {{
-      if (key === "./index.html") return Promise.resolve({{ ok: true, status: 200, body: "CACHED_INDEX_HTML" }});
+      var k = typeof key === "string" ? key : (key && key.url);
+      if (k === "./index.html") return Promise.resolve({{ ok: true, status: 200, body: "CACHED_INDEX_HTML" }});
+      if (k === "https://jochie01.github.io/RecievO/icon-192.png") return Promise.resolve({{ ok: true, status: 200, body: "CACHED_PNG" }});
       return Promise.resolve(undefined);
     }},
-    open: function() {{ return Promise.resolve({{ addAll: function() {{ return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
-    keys: function() {{ return Promise.resolve([]); }},
-    delete: function() {{ return Promise.resolve(true); }}
+    open: function() {{ return Promise.resolve({{ addAll: function(items) {{ precachedItems = items || []; return Promise.resolve(); }}, put: function() {{ return Promise.resolve(); }} }}); }},
+    keys: function() {{ return Promise.resolve(["receivo-shell-v2-6", "receivo-shell-v2-8", "receivo-shell-v2-9"]); }},
+    delete: function(k) {{ deletedCaches.push(k); return Promise.resolve(true); }}
   }};
-  var offlineFetch = function() {{ return Promise.reject(new Error("offline")); }};
-  var runner = new Function("self", "caches", "fetch", "URL", "Response", {json.dumps(sw_src)});
-  runner(swSelf, swCaches, offlineFetch, URL, function(b, init) {{ this.body = b; this.status = init && init.status; }});
+  var onlineMode = true;
+  var swFetch = function(url, opts) {{
+    fetchLog.push({{ url: String(url), cache: opts && opts.cache }});
+    if (!onlineMode) return Promise.reject(new Error("offline"));
+    return Promise.resolve({{ ok: true, status: 200, type: "basic", body: "FRESH_NET:" + url, clone: function() {{ return this; }} }});
+  }};
+  var MockRequest = function(url, opts) {{ this.url = url; this.cache = opts && opts.cache; }};
+  var runner = new Function("self", "caches", "fetch", "URL", "Response", "Request", {json.dumps(sw_src)});
+  runner(swSelf, swCaches, swFetch, URL, function(b, init) {{ this.body = b; this.status = init && init.status; }}, MockRequest);
 
-  ok(typeof swListeners.fetch === "function", "sw.js registers fetch listener");
+  // 1. Install precaches with cache: no-cache & calls skipWaiting; Activate purges old caches + claims clients
+  var installDone = null;
+  swListeners.install({{ waitUntil: function(p) {{ installDone = p; }} }});
+  await installDone;
+  ok(skippedWaiting === true, "sw.js install calls skipWaiting");
+  ok(precachedItems.length >= 10 && precachedItems.every((r) => r && r.cache === "no-cache"), "sw.js precaches with cache: no-cache");
 
-  // 1. Offline navigate to ./?app=1 returns cached ./index.html
-  var navPromise = null;
-  swListeners.fetch({{
-    request: {{ method: "GET", mode: "navigate", url: "https://jochie01.github.io/RecievO/?app=1" }},
-    respondWith: function(p) {{ navPromise = p; }}
-  }});
-  ok(navPromise !== null, "sw.js intercepts navigate to ./?app=1");
-  var navRes = await navPromise;
-  eq(navRes.body, "CACHED_INDEX_HTML", "offline ./?app=1 falls back to cached ./index.html");
+  var activateDone = null;
+  swListeners.activate({{ waitUntil: function(p) {{ activateDone = p; }} }});
+  await activateDone;
+  ok(deletedCaches.includes("receivo-shell-v2-6") && deletedCaches.includes("receivo-shell-v2-8"), "old caches deleted");
+  ok(!deletedCaches.includes("receivo-shell-v2-9"), "current cache kept");
+  ok(claimed === true, "activate calls clients.claim()");
 
-  // 2. Supabase requests are never intercepted
-  var supaIntercepted = false;
-  swListeners.fetch({{
-    request: {{ method: "GET", mode: "cors", url: "https://badelrcjcbarzloebdzd.supabase.co/rest/v1/rooms" }},
-    respondWith: function() {{ supaIntercepted = true; }}
-  }});
-  eq(supaIntercepted, false, "sw.js must bypass Supabase API requests");
+  // 2. Online navigate & core JS asset use network-first with cache: no-cache
+  onlineMode = true;
+  var navOnline = null;
+  swListeners.fetch({{ request: {{ method: "GET", mode: "navigate", url: "https://jochie01.github.io/RecievO/" }}, respondWith: function(p) {{ navOnline = p; }} }});
+  var navOnlineRes = await navOnline;
+  eq(navOnlineRes.body, "FRESH_NET:https://jochie01.github.io/RecievO/");
+  eq(fetchLog[fetchLog.length - 1].cache, "no-cache");
+
+  var jsOnline = null;
+  swListeners.fetch({{ request: {{ method: "GET", mode: "no-cors", url: "https://jochie01.github.io/RecievO/app.js" }}, respondWith: function(p) {{ jsOnline = p; }} }});
+  var jsOnlineRes = await jsOnline;
+  eq(jsOnlineRes.body, "FRESH_NET:https://jochie01.github.io/RecievO/app.js");
+  eq(fetchLog[fetchLog.length - 1].cache, "no-cache");
+
+  // 3. Static PNG icon uses cache-first
+  var pngHit = null;
+  swListeners.fetch({{ request: {{ method: "GET", mode: "no-cors", url: "https://jochie01.github.io/RecievO/icon-192.png" }}, respondWith: function(p) {{ pngHit = p; }} }});
+  eq((await pngHit).body, "CACHED_PNG");
+
+  // 4. Offline navigate to / and /?app=1 falls back to cached ./index.html
+  onlineMode = false;
+  for (const offlineUrl of ["https://jochie01.github.io/RecievO/", "https://jochie01.github.io/RecievO/?app=1"]) {{
+    var navOffline = null;
+    swListeners.fetch({{ request: {{ method: "GET", mode: "navigate", url: offlineUrl }}, respondWith: function(p) {{ navOffline = p; }} }});
+    eq((await navOffline).body, "CACHED_INDEX_HTML", "offline fallback for " + offlineUrl);
+  }}
+
+  // 5. Cross-origin (Supabase / CDN / Fonts) requests are never intercepted
+  for (const extUrl of [
+    "https://badelrcjcbarzloebdzd.supabase.co/rest/v1/rooms",
+    "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js",
+    "https://fonts.googleapis.com/css2?family=Space+Grotesk"
+  ]) {{
+    var intercepted = false;
+    swListeners.fetch({{ request: {{ method: "GET", mode: "cors", url: extUrl }}, respondWith: function() {{ intercepted = true; }} }});
+    eq(intercepted, false, "sw.js must bypass " + extUrl);
+  }}
 }}]);
 
 (async () => {{

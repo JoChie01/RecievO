@@ -2053,6 +2053,186 @@ button:disabled {
   color: var(--ink-on-dark);
 }
 
+/* Single-Item (1x) 1-Tap Claim & Auto-Locked Claimed Button */
+.claim-one-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 102px;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 1px solid var(--ink-primary);
+  border-radius: var(--radius-sm);
+  background: var(--ink-primary);
+  color: var(--ink-on-dark);
+  font-size: 0.84rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out-expo);
+}
+
+.claim-one-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.claim-one-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.claim-one-btn.is-claimed-locked {
+  background: #e6e3dc;
+  border-color: rgba(21, 21, 20, 0.16);
+  color: #55524b;
+}
+
+.claim-one-btn.is-claimed-locked:hover:not(:disabled) {
+  background: #ddd9d0;
+  border-color: rgba(21, 21, 20, 0.28);
+  color: var(--ink-primary);
+}
+
+.claim-one-btn.is-claimed-locked.is-unlocking {
+  background: #fff1e6;
+  border-color: var(--accent-orange-btn);
+  color: var(--accent-orange-btn);
+}
+
+.claim-one-btn.is-taken,
+.claim-one-btn:disabled {
+  background: #ece9e2;
+  border-color: rgba(21, 21, 20, 0.1);
+  color: var(--ink-tertiary);
+  opacity: 0.72;
+}
+
+/* Taya Locked Banner (Stage 2 during settlement) */
+.taya-locked-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #f3efe6;
+  border: 1px solid var(--border-strong);
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.taya-locked-banner svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--accent-orange-btn);
+}
+
+/* Top Compact Wallet Card & QR Thumbnail Trigger */
+.wallet-card-compact {
+  padding: 12px 13px;
+  gap: 10px;
+}
+
+.wallet-card-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.wallet-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.wallet-qr-thumb-btn {
+  width: 54px;
+  height: 54px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-fast) var(--ease-out-expo), border-color var(--dur-fast) ease;
+}
+
+.wallet-qr-thumb-btn:hover {
+  border-color: var(--accent-orange-btn);
+  transform: scale(1.03);
+}
+
+.wallet-qr-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.wallet-action-primary {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+}
+
+.wallet-action-primary svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Receipt Ready Top Banner & Locked Export Notice */
+.receipt-ready-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: #eef8f2;
+  border: 1px solid rgba(20, 108, 66, 0.28);
+}
+
+.receipt-ready-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.receipt-ready-title {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--accent-green-text);
+}
+
+.receipt-ready-sub {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.export-locked-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-paper-tint);
+  border: 1px dashed var(--border-strong);
+}
+
+.export-locked-note {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-secondary);
+  text-align: center;
+}
+
 /* Squad Shares Breakdown List */
 .squad-shares-list {
   list-style: none;

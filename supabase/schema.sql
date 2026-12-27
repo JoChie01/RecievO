@@ -912,6 +912,7 @@ begin
 
   select coalesce(slots, 0) into v_current_slots
     from public.item_claims where item_id = v_item.id and participant_id = v_part.id for update;
+  v_current_slots := coalesce(v_current_slots, 0);
 
   if v_item.split_mode = 'shared' then
     if p_delta > 0 then

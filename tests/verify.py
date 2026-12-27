@@ -115,9 +115,13 @@ def check_static_and_security() -> int:
     expect(not (rpcs - schema_fns), f"Missing RPCs in supabase/schema.sql: {sorted(rpcs - schema_fns)}")
 
     expect((ROOT / "supabase" / "migration_v2_3.sql").exists(), "Missing supabase/migration_v2_3.sql")
+    expect((ROOT / "supabase" / "migration_v2_4.sql").exists(), "Missing supabase/migration_v2_4.sql")
+    expect("v_current_slots := coalesce(v_current_slots, 0);" in schema, "schema.sql claim_qty_slot missing NULL coalesce guard")
     expect("items_cleanup_invalid_claims_after_update" in schema, "schema.sql missing atomic item claim cleanup trigger")
     expect("expires_at <= now()" in schema, "schema.sql missing expired-room claim lock check")
     expect("stripLiveMetadataForOffline" in app and "resetLiveRuntimeState" in app, "app.js missing offline teardown helpers")
+    expect("isTayaPickerLocked" in app and "handleToggleSingleQtyClaim" in app, "app.js missing Taya lock & single-item claim helpers")
+    expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
     expect("if (delErr) throw delErr" in supa, "supabase-client.js upsertItem must check claim delete error")
 
     # 4. Template XSS & security headers
@@ -188,6 +192,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     lock_block = app_src[app_src.index("const inFlightActions = new Set();") : app_src.index("function flashButtonCopied(")]
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
+    taya_lock_block = app_src[app_src.index("function isTayaPickerLocked(") : app_src.index("function requestRouletteSpin(")]
 
     suite_js = f"""
 const _log = (typeof console !== "undefined" && typeof console.log === "function")
@@ -268,6 +273,7 @@ globalThis.fetch = fetch;
 {lock_block}
 {helper_block}
 {strip_block}
+{taya_lock_block}
 
 function makeSession(o) {{
   return Object.assign({{
@@ -469,6 +475,14 @@ test("U12 stripLiveMetadataForOffline strips cloud session & signed QR URLs clea
   eq(off.participants[0].userId, null);
   eq(off.tayaWallets[0].qrStoragePath, null);
   eq(off.tayaWallets[0].qrDataUrl, "");
+}});
+
+test("U13 isTayaPickerLocked unlocks before encoding and locks once items or payments exist", () => {{
+  eq(isTayaPickerLocked(makeSession({{ tayaId: null, items: [], payments: [] }})), false);
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [] }})), false);
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [{{ id: "i1", name: "Ramen", qty: 1, price: 125, splitMode: "qty", claims: [] }}], payments: [] }})), true);
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "pending" }}] }})), true);
+  eq(isTayaPickerLocked(makeSession({{ tayaId: "p1", items: [], payments: [{{ id: "pay1", fromParticipantId: "p2", amount: 50, status: "voided" }}] }})), false);
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===

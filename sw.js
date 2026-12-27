@@ -5,7 +5,7 @@
    Network-first app shell with cache fallback; strict bypass for Supabase & CDN.
    ========================================================================== */
 
-const CACHE_NAME = "receivo-shell-v2-2";
+const CACHE_NAME = "receivo-shell-v2-4";
 const APP_SHELL = [
   "./",
   "./index.html",

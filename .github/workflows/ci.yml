@@ -26,5 +26,8 @@ jobs:
       - name: Run unit math and security tests (Node.js)
         run: node math.test.mjs
 
+      - name: Run concurrency and load hardening tests (Node.js)
+        run: node tests/load-test.mjs
+
       - name: Run full verification suite
         run: python3 tests/verify.py

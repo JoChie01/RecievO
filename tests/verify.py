@@ -122,7 +122,17 @@ def check_static_and_security() -> int:
 
     expect((ROOT / "supabase" / "migration_v2_3.sql").exists(), "Missing supabase/migration_v2_3.sql")
     expect((ROOT / "supabase" / "migration_v2_4.sql").exists(), "Missing supabase/migration_v2_4.sql")
+    expect((ROOT / "supabase" / "migration_v2_2_hardening.sql").exists(), "Missing supabase/migration_v2_2_hardening.sql")
+    expect((ROOT / "tests" / "load-test.mjs").exists(), "Missing tests/load-test.mjs")
     expect("v_current_slots := coalesce(v_current_slots, 0);" in schema, "schema.sql claim_qty_slot missing NULL coalesce guard")
+    expect("participants_guard_protected_columns" in schema, "schema.sql missing participants immutability guard trigger")
+    expect("rooms_host_expires_updated_idx" in schema and "payments_room_participant_pending_idx" in schema, "schema.sql missing composite scaling indexes")
+    expect("file_size_limit = 3145728" in schema, "schema.sql wallet-qrs bucket must enforce 3 MB cap")
+    expect("p_batch_limit integer default 50" in schema, "schema.sql purge_expired_rooms must use bounded batches")
+    expect('.select("*")' not in supa, "supabase-client.js must not use select(\"*\")")
+    expect("ALLOWED_QR_MIMES" in supa and "MAX_QR_UPLOAD_BYTES" in supa, "supabase-client.js missing QR MIME/size validation")
+    expect("ALLOWED_QR_MIME_TYPES" in app and "formatFriendlyError(" in app, "app.js missing QR MIME allowlist or error sanitizer")
+    expect(not re.search(r'(?:showToast|authSheetNote\s*=|pendingJoinError\s*=)\s*\(?\s*err\.message', app), "app.js must not expose raw err.message to user UI")
     expect("items_cleanup_invalid_claims_after_update" in schema, "schema.sql missing atomic item claim cleanup trigger")
     expect("expires_at <= now()" in schema, "schema.sql missing expired-room claim lock check")
     expect("stripLiveMetadataForOffline" in app and "resetLiveRuntimeState" in app, "app.js missing offline teardown helpers")
@@ -784,6 +794,16 @@ test("S02 escapeHtml neutralizes all HTML special characters", () => {{
   eq(escapeHtml(undefined), "");
 }});
 
+test("S03 formatFriendlyError sanitizes raw Postgres/RLS errors & preserves safe user messages", () => {{
+  var rlsErr = formatFriendlyError({{ code: "42501", message: 'new row violates row-level security policy for table "payments"' }}, "Action failed.");
+  ok(!/payments|row-level|policy/i.test(rlsErr), "RLS error must not leak table/policy");
+  var dupErr = formatFriendlyError({{ code: "23505", message: 'duplicate key value violates unique constraint "participants_room_lower_name_unique_idx"' }}, "Failed.");
+  ok(!/participants_room|unique constraint/i.test(dupErr), "Duplicate error must not leak constraint");
+  var colErr = formatFriendlyError({{ message: 'column rooms.host_uid does not exist' }}, "Could not sync.");
+  eq(colErr, "Could not sync.", "Unknown SQL error falls back cleanly");
+  eq(formatFriendlyError(makeFriendlyError("Image is too large (max 3 MB)."), "Fallback"), "Image is too large (max 3 MB).");
+}});
+
 // === D. QR ENCODER BOUNDARY TESTS ===
 test("Q01 QR encoder handles Version 1 through Version 10 ECC M & L fallback", () => {{
   var m1 = window.ReceivoQR.encodeMatrix("A");
@@ -1118,7 +1138,11 @@ def main() -> int:
         res = subprocess.run([runtime_bin, str(ROOT / "math.test.mjs")], capture_output=True, text=True)
         if res.returncode != 0:
             raise AssertionError(f"math.test.mjs failed:\n{res.stdout}\n{res.stderr}")
-        print(f"[PASS] math.test.mjs (16/16 scenarios via node)")
+        print(f"[PASS] math.test.mjs (19/19 scenarios via node)")
+        res_load = subprocess.run([runtime_bin, str(ROOT / "tests" / "load-test.mjs")], capture_output=True, text=True)
+        if res_load.returncode != 0:
+            raise AssertionError(f"tests/load-test.mjs failed:\n{res_load.stdout}\n{res_load.stderr}")
+        print(f"[PASS] tests/load-test.mjs (5/5 concurrency & load scenarios via node)")
     print_payload_report()
     print(f"\nALL VERIFICATION CHECKS PASSED ({n_syntax} syntax, {n_static} static/security/WCAG, {n_js} runtime JS tests).")
     return 0

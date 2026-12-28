@@ -1,5 +1,9 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 
+const ROOM_BATCH_LIMIT = 50;
+const STORAGE_REMOVE_CHUNK = 100;
+const ANON_USER_BATCH_LIMIT = 50;
+
 function timingSafeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const aBytes = enc.encode(a);
@@ -34,11 +38,13 @@ Deno.serve(async (req) => {
 
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
-  // 1. Delete expired rooms and gather expired room IDs + known QR paths
-  const { data, error } = await supabase.rpc("admin_purge_expired_rooms");
+  // 1. Delete expired rooms in a bounded batch (max 50 rooms per run) to avoid timeouts
+  const { data, error } = await supabase.rpc("admin_purge_expired_rooms", {
+    p_batch_limit: ROOM_BATCH_LIMIT
+  });
   if (error) {
     console.error("admin_purge_expired_rooms failed:", error.message);
-    return Response.json({ ok: false, error: error.message }, { status: 500 });
+    return Response.json({ ok: false, error: "Expired room purge failed" }, { status: 500 });
   }
 
   const pathSet = new Set<string>();
@@ -49,54 +55,64 @@ Deno.serve(async (req) => {
 
   const storageErrors: string[] = [];
   const expiredRoomIds: string[] = Array.isArray(data?.expiredRoomIds)
-    ? data.expiredRoomIds.filter((id: unknown): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))
+    ? data.expiredRoomIds
+        .filter((id: unknown): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id))
+        .slice(0, ROOM_BATCH_LIMIT)
     : [];
 
-  // Also list each expired rooms/<roomId>/ folder so orphaned uploads are wiped too
-  for (const roomId of expiredRoomIds) {
-    const prefix = `rooms/${roomId}`;
-    const { data: listed, error: listErr } = await supabase.storage
-      .from("wallet-qrs")
-      .list(prefix, { limit: 200 });
-    if (listErr) {
-      storageErrors.push(`list ${prefix}: ${listErr.message}`);
-      continue;
-    }
-    for (const item of listed ?? []) {
-      if (item && item.name) {
-        pathSet.add(`${prefix}/${item.name}`);
-      }
-    }
+  // List each expired rooms/<roomId>/ folder in small parallel waves (5 at a time)
+  for (let i = 0; i < expiredRoomIds.length; i += 5) {
+    const wave = expiredRoomIds.slice(i, i + 5);
+    await Promise.all(
+      wave.map(async (roomId) => {
+        const prefix = `rooms/${roomId}`;
+        const { data: listed, error: listErr } = await supabase.storage
+          .from("wallet-qrs")
+          .list(prefix, { limit: 100 });
+        if (listErr) {
+          console.error(`list ${prefix} failed:`, listErr.message);
+          storageErrors.push(`list_failed:${roomId}`);
+          return;
+        }
+        for (const item of listed ?? []) {
+          if (item && item.name) {
+            pathSet.add(`${prefix}/${item.name}`);
+          }
+        }
+      })
+    );
   }
 
   const paths = Array.from(pathSet);
   let removedFiles = 0;
 
-  for (let i = 0; i < paths.length; i += 100) {
-    const chunk = paths.slice(i, i + 100);
+  for (let i = 0; i < paths.length; i += STORAGE_REMOVE_CHUNK) {
+    const chunk = paths.slice(i, i + STORAGE_REMOVE_CHUNK);
     const { error: rmErr } = await supabase.storage.from("wallet-qrs").remove(chunk);
     if (rmErr) {
       console.error("wallet-qrs remove chunk failed:", rmErr.message);
-      storageErrors.push(rmErr.message);
+      storageErrors.push(`remove_chunk_${i}`);
     } else {
       removedFiles += chunk.length;
     }
   }
 
-  // 2. Purge stale anonymous auth.users (>30d old with zero active rooms/seats)
+  // 2. Purge stale anonymous auth.users (>30d old with zero active rooms/seats) in bounded batch
   let deletedAnonUsers = 0;
   const authErrors: string[] = [];
   const { data: staleUserIds, error: staleErr } = await supabase.rpc("admin_list_stale_anon_users", {
-    p_limit: 50
+    p_limit: ANON_USER_BATCH_LIMIT
   });
   if (staleErr) {
-    authErrors.push(staleErr.message);
+    console.error("admin_list_stale_anon_users failed:", staleErr.message);
+    authErrors.push("stale_list_failed");
   } else if (Array.isArray(staleUserIds)) {
-    for (const uid of staleUserIds) {
+    for (const uid of staleUserIds.slice(0, ANON_USER_BATCH_LIMIT)) {
       if (typeof uid !== "string") continue;
       const { error: delUserErr } = await supabase.auth.admin.deleteUser(uid);
       if (delUserErr) {
-        authErrors.push(`${uid}: ${delUserErr.message}`);
+        console.error("deleteUser failed:", delUserErr.message);
+        authErrors.push("delete_user_failed");
       } else {
         deletedAnonUsers += 1;
       }
@@ -108,10 +124,11 @@ Deno.serve(async (req) => {
     {
       ok,
       deletedRooms: data?.deletedRooms ?? 0,
+      hasMore: Boolean(data?.hasMore),
       removedFiles,
       deletedAnonUsers,
-      storageErrors,
-      authErrors
+      storageErrorCount: storageErrors.length,
+      authErrorCount: authErrors.length
     },
     { status: ok ? 200 : 207 }
   );

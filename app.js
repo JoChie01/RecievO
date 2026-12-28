@@ -15,7 +15,8 @@ const ONBOARDED_KEY = "receivo_onboarded";
 const RELEASE_RESET_KEY = "receivo_release_v";
 const CURRENT_RELEASE = "2.2";
 const PENDING_GOLIVE_KEY = "receivo_pending_golive";
-const MAX_QR_FILE_BYTES = 5 * 1024 * 1024;
+const MAX_QR_FILE_BYTES = 3 * 1024 * 1024;
+const ALLOWED_QR_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const STAGES = ["lobby", "roulette", "taya-entry", "claiming-settle"];
 const PAYMENT_METHODS = ["GCash", "Maya", "Bank Transfer", "Cash"];
@@ -835,6 +836,7 @@ let isWalletFormOpen = false;
 let editingWalletId = null;
 let walletDraft = createBlankWalletDraft();
 let walletFormError = "";
+let isCompressingQr = false;
 
 let payDraftViewerId = null;
 let payAmountDraft = "";
@@ -1040,6 +1042,48 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function makeFriendlyError(message) {
+  const err = new Error(message);
+  err.isUserFriendly = true;
+  return err;
+}
+
+function formatFriendlyError(err, fallback = "Something went wrong. Please try again.") {
+  if (!err) return fallback;
+  if (err.isUserFriendly && typeof err.message === "string" && err.message.trim()) {
+    return err.message.trim();
+  }
+  const code = String(err.code || "").trim();
+  const status = Number(err.status || err.statusCode || 0);
+  const raw = String(err.message || "").trim();
+
+  if (code === "23505" || /duplicate key/i.test(raw)) {
+    return "That entry already exists.";
+  }
+  if (code === "42501" || status === 403 || /row-level security|permission denied|\bforbidden\b/i.test(raw)) {
+    return "You don\u2019t have permission for this action.";
+  }
+  if (code === "22P02" || code === "23514" || /check constraint|invalid input syntax/i.test(raw)) {
+    return "Invalid input \u2014 check your values and try again.";
+  }
+  if (code === "P0001" && /^(?:Maximum of \d+|Room is full|Only signed-in permanent hosts)/i.test(raw)) {
+    return raw;
+  }
+  if (status === 429 || /rate limit|too many requests/i.test(raw)) {
+    return "Too many attempts \u2014 wait a moment and try again.";
+  }
+  if (status === 401 || /jwt|invalid refresh token|session expired/i.test(raw)) {
+    return "Your session expired \u2014 please sign in again.";
+  }
+  if (/failed to fetch|networkerror|load failed|network request failed|timed out|offline/i.test(raw)) {
+    return "Connection issue \u2014 check your internet and try again.";
+  }
+  if (/invalid otp|token has expired|otp/i.test(raw)) {
+    return "Invalid or expired code. Tap Resend to get a new one.";
+  }
+  return fallback;
+}
+
 function formatPeso(amount) {
   const safe = Number.isFinite(amount) ? amount : 0;
   return `\u20B1${safe.toLocaleString("en-PH", {
@@ -1149,7 +1193,7 @@ function scheduleLiveRoomFieldsSync(patch, immediate = false) {
     try {
       await window.ReceivoCloud.updateRoomFields(state.liveRoomId, patch);
     } catch (err) {
-      showToast(err.message || "Could not sync room update.", "warn");
+      showToast(formatFriendlyError(err, "Could not sync room update."), "warn");
     }
   };
   if (immediate) {
@@ -1246,23 +1290,24 @@ async function copyTextToClipboard(text) {
   return openCopyFallbackDialog(text) ? "fallback" : "failed";
 }
 
-// Hardened Canvas QR image compression: <= 5MB, max 400px, JPEG 0.75, strict data URL output
+// Hardened Canvas QR image compression: strict PNG/JPEG/WebP, <= 3MB, max 400px, JPEG 0.75 (strips EXIF & blocks SVG/polyglots)
 function compressQrImageFile(file) {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith("image/")) {
-      reject(new Error("Please select an image file."));
+    const mime = file && typeof file.type === "string" ? file.type.toLowerCase() : "";
+    if (!file || !ALLOWED_QR_MIME_TYPES.has(mime)) {
+      reject(makeFriendlyError("Please select a PNG, JPEG, or WebP image."));
       return;
     }
     if (file.size > MAX_QR_FILE_BYTES) {
-      reject(new Error("Image is too large (max 5 MB)."));
+      reject(makeFriendlyError("Image is too large (max 3 MB)."));
       return;
     }
 
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.onerror = () => reject(makeFriendlyError("Could not read image file."));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error("Invalid or unsupported image."));
+      img.onerror = () => reject(makeFriendlyError("Invalid or unsupported image."));
       img.onload = () => {
         const maxSide = 400;
         let width = img.naturalWidth || img.width;
@@ -1279,7 +1324,7 @@ function compressQrImageFile(file) {
         canvas.height = height;
         const ctx = canvas.getContext("2d");
         if (!ctx) {
-          reject(new Error("Canvas compression unavailable."));
+          reject(makeFriendlyError("Canvas compression unavailable."));
           return;
         }
 
@@ -1289,7 +1334,7 @@ function compressQrImageFile(file) {
 
         const safeUrl = sanitizeDataImageUrl(canvas.toDataURL("image/jpeg", 0.75));
         if (!safeUrl) {
-          reject(new Error("Could not sanitize compressed image."));
+          reject(makeFriendlyError("Could not sanitize compressed image."));
           return;
         }
         resolve(safeUrl);
@@ -1425,7 +1470,7 @@ function handleAddMember(rawName) {
           return refreshLiveRoomSilently();
         })
         .catch((err) => {
-          showToast(err.message || "Could not add member.", "warn");
+          showToast(formatFriendlyError(err, "Could not add member."), "warn");
         })
     );
     return;
@@ -1470,7 +1515,7 @@ function handleToggleLibre(participantId) {
             showToast(`${target.name} is back in the paying squad.`);
             return refreshLiveRoomSilently();
           })
-          .catch((err) => showToast(err.message || "Could not update Libre.", "warn"))
+          .catch((err) => showToast(formatFriendlyError(err, "Could not update Libre."), "warn"))
       );
       return;
     }
@@ -1518,7 +1563,7 @@ function handleToggleLibre(participantId) {
           );
           await refreshLiveRoomSilently();
         } catch (err) {
-          showToast(err.message || "Could not update Libre.", "warn");
+          showToast(formatFriendlyError(err, "Could not update Libre."), "warn");
         }
       });
       return;
@@ -1600,7 +1645,7 @@ function handleRemoveParticipant(participantId) {
               showToast(`${target.name} removed from the live room.`);
               return refreshLiveRoomSilently();
             })
-            .catch((err) => showToast(err.message || "Could not remove member.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not remove member."), "warn"))
         );
         return;
       }
@@ -1665,7 +1710,7 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
           }
           return refreshLiveRoomSilently(true);
         })
-        .catch((err) => showToast(err.message || "Could not assign Taya.", "warn"))
+        .catch((err) => showToast(formatFriendlyError(err, "Could not assign Taya."), "warn"))
     );
     return;
   }
@@ -1962,7 +2007,7 @@ function handleSaveItem() {
           showToast(notice);
           return refreshLiveRoomSilently(false, { focusId: "itemNameInput" });
         })
-        .catch((err) => showToast(err.message || "Could not save item.", "warn"))
+        .catch((err) => showToast(formatFriendlyError(err, "Could not save item."), "warn"))
     );
     return;
   }
@@ -2036,7 +2081,7 @@ function handleDeleteItem(itemId) {
               showToast(`Deleted "${target.name}".`);
               return refreshLiveRoomSilently();
             })
-            .catch((err) => showToast(err.message || "Could not delete item.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not delete item."), "warn"))
         );
         return;
       }
@@ -2100,7 +2145,7 @@ function handleQuickEqualSplit(rawAmount) {
             showToast(`Split ${formatPeso(amount)} equally across ${paying.length} paying members!`);
             return refreshLiveRoomSilently();
           })
-          .catch((err) => showToast(err.message || "Could not apply equal split.", "warn"))
+          .catch((err) => showToast(formatFriendlyError(err, "Could not apply equal split."), "warn"))
       );
       return;
     }
@@ -2314,7 +2359,7 @@ function handleStepQtyClaim(itemId, delta) {
             }
             return refreshLiveRoomSilently();
           })
-          .catch((err) => showToast(err.message || "Could not update claim.", "warn"))
+          .catch((err) => showToast(formatFriendlyError(err, "Could not update claim."), "warn"))
       );
       return;
     }
@@ -2378,7 +2423,7 @@ function handleToggleSharedClaim(itemId) {
             }
             return refreshLiveRoomSilently();
           })
-          .catch((err) => showToast(err.message || "Could not update split.", "warn"))
+          .catch((err) => showToast(formatFriendlyError(err, "Could not update split."), "warn"))
       );
       return;
     }
@@ -2434,7 +2479,7 @@ function handleJoinAllShared(triggerEl = null) {
             );
             return refreshLiveRoomSilently();
           })
-          .catch((err) => showToast(err.message || "Could not update shared items.", "warn")),
+          .catch((err) => showToast(formatFriendlyError(err, "Could not update shared items."), "warn")),
         triggerEl
       );
       return;
@@ -2490,7 +2535,7 @@ function handleSplitUnclaimedEvenly(triggerEl = null) {
           );
           await refreshLiveRoomSilently();
         } catch (err) {
-          showToast(err.message || "Could not distribute unclaimed items.", "warn");
+          showToast(formatFriendlyError(err, "Could not distribute unclaimed items."), "warn");
         }
       }, triggerEl);
       return;
@@ -2640,7 +2685,7 @@ function handleSaveWallet() {
         showToast(targetId ? `${label} updated.` : `${label} added to live channels.`);
         await refreshLiveRoomSilently();
       } catch (err) {
-        showToast(err.message || "Could not save wallet.", "warn");
+        showToast(formatFriendlyError(err, "Could not save wallet."), "warn");
       }
     });
     return;
@@ -2705,7 +2750,7 @@ function handleDeleteWallet(walletId) {
               showToast(`${target.label} channel deleted.`);
               return refreshLiveRoomSilently();
             })
-            .catch((err) => showToast(err.message || "Could not delete channel.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not delete channel."), "warn"))
         );
         return;
       }
@@ -2791,7 +2836,7 @@ function handleSubmitRepayment(triggerEl = null) {
           showToast(`Submitted ${formatPeso(cleanAmount)} via ${method} — waiting for ${taya ? taya.name : "Taya"}.`);
           return refreshLiveRoomSilently();
         })
-        .catch((err) => showToast(err.message || "Could not submit payment.", "warn")),
+        .catch((err) => showToast(formatFriendlyError(err, "Could not submit payment."), "warn")),
       triggerEl
     );
     return;
@@ -2842,7 +2887,7 @@ function handleResolvePayment(paymentId, nextStatus, triggerEl = null) {
           }
           return refreshLiveRoomSilently(true);
         })
-        .catch((err) => showToast(err.message || "Could not update payment.", "warn")),
+        .catch((err) => showToast(formatFriendlyError(err, "Could not update payment."), "warn")),
       triggerEl
     );
     return;
@@ -2888,7 +2933,7 @@ function handleRevertPayment(paymentId) {
               showToast("Payment moved back to Pending Approvals.");
               return refreshLiveRoomSilently(true);
             })
-            .catch((err) => showToast(err.message || "Could not revert payment.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not revert payment."), "warn"))
         );
         return;
       }
@@ -2924,7 +2969,7 @@ function handleVoidPayment(paymentId) {
               showToast(`Voided ${formatPeso(pay.amount)} payment.`);
               return refreshLiveRoomSilently(true);
             })
-            .catch((err) => showToast(err.message || "Could not void payment.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not void payment."), "warn"))
         );
         return;
       }
@@ -3771,7 +3816,7 @@ async function handleUpgradeToLiveRoom() {
       showToast(`Live Room #RCV-${res.roomCode} is ready!`);
     }
   } catch (err) {
-    authSheetNote = err.message || "Could not create live room. Check your connection.";
+    authSheetNote = formatFriendlyError(err, "Could not create live room. Check your connection.");
   } finally {
     authSheetBusy = false;
     const dlg = document.getElementById("authDialog");
@@ -3873,7 +3918,7 @@ function handleHostReleaseSeat(participantId) {
           showToast(`Released ${target.name}'s seat.`);
           await refreshLiveRoomSilently();
         } catch (err) {
-          showToast(err.message || "Could not release seat.", "warn");
+          showToast(formatFriendlyError(err, "Could not release seat."), "warn");
         }
       });
     }
@@ -3908,7 +3953,7 @@ function handleDeleteLiveRoomAndWipe(targetRoomId = null, targetTitle = "", trig
             showToast(`Deleted live room "${label}".`);
           }
         } catch (err) {
-          showToast(err.message || "Could not delete room.", "warn");
+          showToast(formatFriendlyError(err, "Could not delete room."), "warn");
         }
       });
     },
@@ -3932,7 +3977,7 @@ function handleToggleClaimsLocked() {
       showToast(nextLocked ? "Claims locked — friends can no longer change items." : "Claims unlocked.");
       render();
     } catch (err) {
-      showToast(err.message || "Could not toggle claim lock.", "warn");
+      showToast(formatFriendlyError(err, "Could not toggle claim lock."), "warn");
     }
   });
 }
@@ -3943,7 +3988,7 @@ async function handleGuestSaveWithGoogle() {
     showToast("Redirecting to Google to keep your seat\u2026");
     await window.ReceivoCloud.linkGoogleIdentity({ room: state.rawRoomCode || "" });
   } catch (err) {
-    showToast(err.message || "Enable Manual Identity Linking + Google OAuth in Supabase Auth.", "warn");
+    showToast(formatFriendlyError(err, "Google account linking is unavailable right now."), "warn");
   }
 }
 
@@ -3975,7 +4020,7 @@ async function openLiveRoomByCode(rawCode) {
     render();
   } catch (err) {
     pendingJoinLoading = false;
-    pendingJoinError = err.message || "Could not connect to live room. Check your internet connection.";
+    pendingJoinError = formatFriendlyError(err, "Could not connect to live room. Check your internet connection.");
     render();
   }
 }
@@ -4020,7 +4065,7 @@ async function handleClaimSeat(participantId = null, newName = null) {
     }
   } catch (err) {
     pendingJoinLoading = false;
-    pendingJoinError = err.message || "Could not claim seat.";
+    pendingJoinError = formatFriendlyError(err, "Could not claim seat.");
     render();
   }
 }
@@ -4320,82 +4365,85 @@ async function handleShareSettledReceipt(triggerEl = null) {
     handleCopyGroupChatSummary(triggerEl);
     return;
   }
-  const calc = calculateShares(state);
-  const shareTitle = `${state.title} (#${state.roomCode})`;
-  const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · All settled via ReceivO`;
-  const fullSummary = buildGroupChatSummary(state, calc);
-  const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
+  return runLockedAction("share-receipt", async () => {
+    const calc = calculateShares(state);
+    const shareTitle = `${state.title} (#${state.roomCode})`;
+    const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · All settled via ReceivO`;
+    const fullSummary = buildGroupChatSummary(state, calc);
+    const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
 
-  try {
-    const canvas = buildReceiptPngCanvas(calc);
-    const blob = await canvasToPngBlob(canvas);
-    if (blob && typeof File === "function" && typeof navigator.canShare === "function") {
-      const file = new File([blob], filename, { type: "image/png" });
-      if (navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: shareTitle,
-          text: shortText
-        });
-        SoundFX.playClick();
-        showToast("Shared receipt!");
-        return;
+    try {
+      const canvas = buildReceiptPngCanvas(calc);
+      const blob = await canvasToPngBlob(canvas);
+      if (blob && typeof File === "function" && typeof navigator.canShare === "function") {
+        const file = new File([blob], filename, { type: "image/png" });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: shareTitle,
+            text: shortText
+          });
+          SoundFX.playClick();
+          showToast("Shared receipt!");
+          return;
+        }
       }
-    }
 
-    await navigator.share({
-      title: shareTitle,
-      text: fullSummary
-    });
-    SoundFX.playClick();
-    showToast("Shared receipt summary!");
-  } catch (err) {
-    if (err && err.name === "AbortError") return;
-    showToast("Could not open share sheet — use Copy Text or Save PNG.", "warn");
-  }
+      await navigator.share({
+        title: shareTitle,
+        text: fullSummary
+      });
+      SoundFX.playClick();
+      showToast("Shared receipt summary!");
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      showToast("Could not open share sheet — use Copy Text or Save PNG.", "warn");
+    }
+  }, triggerEl);
 }
 
-function handleDownloadReceiptPng() {
-  const calc = calculateShares(state);
-  const canvas = buildReceiptPngCanvas(calc);
-  if (!canvas) {
-    showToast("Canvas export unavailable.", "warn");
-    return;
-  }
+function handleDownloadReceiptPng(triggerEl = null) {
+  return runLockedAction("export-png", async () => {
+    const calc = calculateShares(state);
+    const canvas = buildReceiptPngCanvas(calc);
+    if (!canvas) {
+      showToast("Canvas export unavailable.", "warn");
+      return;
+    }
 
-  const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
-  const triggerBlobDownload = (blob) => {
-    const objUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-    SoundFX.playClick();
-    showToast("Saved thermal receipt image (PNG)!");
-  };
+    const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
+    const triggerBlobDownload = (blob) => {
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      SoundFX.playClick();
+      showToast("Saved thermal receipt image (PNG)!");
+    };
 
-  if (typeof canvas.toBlob === "function") {
-    canvas.toBlob((blob) => {
+    if (typeof canvas.toBlob === "function") {
+      const blob = await canvasToPngBlob(canvas);
       if (!blob) {
         showToast("Could not generate receipt PNG.", "warn");
         return;
       }
       triggerBlobDownload(blob);
-    }, "image/png");
-    return;
-  }
+      return;
+    }
 
-  const link = document.createElement("a");
-  link.href = canvas.toDataURL("image/png");
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  SoundFX.playClick();
-  showToast("Saved thermal receipt image (PNG)!");
+    const link = document.createElement("a");
+    link.href = canvas.toDataURL("image/png");
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    SoundFX.playClick();
+    showToast("Saved thermal receipt image (PNG)!");
+  }, triggerEl);
 }
 
 function handleQuickCash(participantId) {
@@ -4430,7 +4478,7 @@ function handleQuickCash(participantId) {
           showToast(`Logged ${formatPeso(cashToLog)} verified cash from ${share.name}.`);
           return refreshLiveRoomSilently(true);
         })
-        .catch((err) => showToast(err.message || "Could not log cash payment.", "warn"))
+        .catch((err) => showToast(formatFriendlyError(err, "Could not log cash payment."), "warn"))
     );
     return;
   }
@@ -4484,7 +4532,7 @@ function handleLogRefund(participantId) {
               showToast(`Logged ${formatPeso(refundAmt)} refund to ${share.name}.`);
               return refreshLiveRoomSilently(true);
             })
-            .catch((err) => showToast(err.message || "Could not log refund.", "warn"))
+            .catch((err) => showToast(formatFriendlyError(err, "Could not log refund."), "warn"))
         );
         return;
       }
@@ -5810,16 +5858,16 @@ function renderWalletsSection() {
         </div>
 
         <div class="field-group">
-          <span class="field-label">Optional QR code (auto-compressed)</span>
+          <span class="field-label">Optional QR code (PNG / JPEG / WebP, max 3 MB)</span>
           <div class="qr-upload-row">
-            <input id="walletQrInput" class="qr-file-input" type="file" accept="image/*">
+            <input id="walletQrInput" class="qr-file-input" type="file" accept="image/png,image/jpeg,image/webp" ${isCompressingQr ? "disabled" : ""}>
             <label class="qr-upload-label" for="walletQrInput">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                 <path d="M8 11V3.5M5 6.2L8 3.2L11 6.2M2.8 12.8H13.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
-              <span>${walletDraft.qrDataUrl ? "Replace QR image" : "Upload QR image"}</span>
+              <span>${isCompressingQr ? "Compressing QR\u2026" : walletDraft.qrDataUrl ? "Replace QR image" : "Upload QR image"}</span>
             </label>
-            ${walletDraft.qrDataUrl ? `<button type="button" id="removeWalletQrBtn" class="btn-ghost btn-danger-ghost">Remove QR</button>` : ""}
+            ${walletDraft.qrDataUrl ? `<button type="button" id="removeWalletQrBtn" class="btn-ghost btn-danger-ghost" ${isCompressingQr ? "disabled" : ""}>Remove QR</button>` : ""}
           </div>
           ${sanitizeDataImageUrl(walletDraft.qrDataUrl) ? `
             <div class="wallet-qr-box">
@@ -5838,8 +5886,8 @@ function renderWalletsSection() {
         ${walletFormError ? `<p id="walletFormError" class="field-error" role="alert">${escapeHtml(walletFormError)}</p>` : ""}
 
         <div class="form-actions">
-          <button type="submit" class="btn-primary btn-accent" ${isLiveWriteBlocked() ? "disabled" : ""}>${editingWalletId ? "Save Channel" : "Add Channel"}</button>
-          <button type="button" id="cancelWalletBtn" class="btn-ghost">Cancel</button>
+          <button type="submit" class="btn-primary btn-accent" ${isLiveWriteBlocked() || isCompressingQr ? "disabled" : ""}>${isCompressingQr ? "Processing QR\u2026" : editingWalletId ? "Save Channel" : "Add Channel"}</button>
+          <button type="button" id="cancelWalletBtn" class="btn-ghost" ${isCompressingQr ? "disabled" : ""}>Cancel</button>
         </div>
       </form>
     `
@@ -7007,13 +7055,17 @@ function bindClaimSettleEvents() {
     if (qrIn) {
       qrIn.addEventListener("change", async (event) => {
         const file = event.target.files && event.target.files[0];
-        if (!file) return;
+        if (!file || isCompressingQr) return;
+        isCompressingQr = true;
+        render();
         try {
           walletDraft.qrDataUrl = await compressQrImageFile(file);
           showToast("QR image compressed & attached.");
-          render();
         } catch (err) {
-          showToast(err.message || "Could not process QR image.", "warn");
+          showToast(formatFriendlyError(err, "Could not process QR image."), "warn");
+        } finally {
+          isCompressingQr = false;
+          render();
         }
       });
     }
@@ -7107,7 +7159,7 @@ function bindClaimSettleEvents() {
     btn.addEventListener("click", () => {
       if (btn.dataset.exportAction === "share-receipt") handleShareSettledReceipt(btn);
       if (btn.dataset.exportAction === "copy-text") handleCopyGroupChatSummary(btn);
-      if (btn.dataset.exportAction === "save-png") handleDownloadReceiptPng();
+      if (btn.dataset.exportAction === "save-png") handleDownloadReceiptPng(btn);
     });
   });
 
@@ -8014,7 +8066,7 @@ function initEventListeners() {
           authSheetNote = `Sent to ${email}! Enter the 6-digit code below (or open the magic link in this browser).`;
         } catch (err) {
           setPendingGoLiveFlag(false);
-          authSheetNote = err.message || "Could not send sign-in email.";
+          authSheetNote = formatFriendlyError(err, "Could not send sign-in email.");
         } finally {
           authSheetBusy = false;
           renderAuthDialogBody();
@@ -8042,7 +8094,7 @@ function initEventListeners() {
           SoundFX.playWinChime();
           renderChrome();
         } catch (err) {
-          authSheetNote = err.message || "Invalid or expired code. Tap Resend to get a new one.";
+          authSheetNote = formatFriendlyError(err, "Invalid or expired code. Tap Resend to get a new one.");
         } finally {
           authSheetBusy = false;
           renderAuthDialogBody();
@@ -8067,7 +8119,7 @@ function initEventListeners() {
         } catch (err) {
           setPendingGoLiveFlag(false);
           authSheetBusy = false;
-          authSheetNote = err.message || "Enable Google OAuth in Supabase Auth settings, or use Email Code below.";
+          authSheetNote = formatFriendlyError(err, "Could not start Google sign-in. Try Email Code below.");
           renderAuthDialogBody();
         }
         return;
@@ -8190,7 +8242,7 @@ function initEventListeners() {
               render();
             }
           } catch (err) {
-            showToast(err.message || "Could not sign out.", "warn");
+            showToast(formatFriendlyError(err, "Could not sign out."), "warn");
           }
         })();
         return;
@@ -8214,7 +8266,7 @@ function initEventListeners() {
                   render();
                 }
               } catch (err) {
-                showToast(err.message || "Could not delete account.", "warn");
+                showToast(formatFriendlyError(err, "Could not delete account."), "warn");
               }
             });
           },
@@ -8226,7 +8278,7 @@ function initEventListeners() {
       if (btn.dataset.liveTabId) {
         const tabId = btn.dataset.liveTabId;
         closeDialogById("billsDialog");
-        enterLiveRoom(tabId).catch((err) => showToast(err.message || "Could not open live tab.", "warn"));
+        enterLiveRoom(tabId).catch((err) => showToast(formatFriendlyError(err, "Could not open live tab."), "warn"));
         return;
       }
       if (btn.id === "saveCurrentBillBtn") {

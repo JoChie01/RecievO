@@ -9,6 +9,9 @@
 (function initReceivoCloud(global) {
   const DEFAULT_SDK_CDN = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js";
   const QR_BUCKET = "wallet-qrs";
+  const MAX_QR_UPLOAD_BYTES = 3 * 1024 * 1024; // 3 MB strict cap matching Storage bucket
+  const ALLOWED_QR_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
+  const REALTIME_DEBOUNCE_MS = 200;
   const SIGNED_URL_TTL_SEC = 60 * 60; // 1 hour signed URL window
   const SIGNED_URL_REFRESH_BUFFER_MS = 10 * 60 * 1000; // Refresh when < 10 min left
 
@@ -280,12 +283,22 @@
 
   async function uploadQrDataUrl(scope, scopeId, dataUrl) {
     if (!dataUrl || !dataUrl.startsWith("data:image/")) return null;
+    if (scope !== "rooms" && scope !== "users") {
+      throw new Error("Invalid QR storage scope.");
+    }
     const client = await getClient();
     const blob = await dataUrlToBlob(dataUrl);
-    const ext = extFromPathOrMime(blob.type);
+    const mime = String(blob.type || "").toLowerCase();
+    if (!ALLOWED_QR_MIMES.has(mime)) {
+      throw new Error("Unsupported QR image format. Use PNG, JPEG, or WebP.");
+    }
+    if (blob.size > MAX_QR_UPLOAD_BYTES) {
+      throw new Error("QR image exceeds the 3 MB limit.");
+    }
+    const ext = extFromPathOrMime(mime);
     const storagePath = `${scope}/${scopeId}/${makeStorageFileId()}.${ext}`;
     const { error } = await client.storage.from(QR_BUCKET).upload(storagePath, blob, {
-      contentType: blob.type || "image/jpeg",
+      contentType: mime,
       upsert: false
     });
     if (error) throw error;
@@ -809,12 +822,37 @@
     const uid = user ? user.id : null;
 
     const [roomRes, partRes, itemRes, claimRes, walletRes, payRes] = await Promise.all([
-      client.from("rooms").select("*").eq("id", roomId).single(),
-      client.from("participants").select("*").eq("room_id", roomId).order("joined_at", { ascending: true }),
-      client.from("items").select("*").eq("room_id", roomId).order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
-      client.from("item_claims").select("*").eq("room_id", roomId),
-      client.from("room_wallets").select("*").eq("room_id", roomId).order("sort_order", { ascending: true }).order("created_at", { ascending: true }),
-      client.from("payments").select("*").eq("room_id", roomId).order("created_at", { ascending: true })
+      client
+        .from("rooms")
+        .select("id, room_code, host_uid, taya_participant_id, taya_uid, title, current_step, claims_locked, selected_wallet_id, tax_percent, service_charge_percent, flat_fee, discount_type, discount_value")
+        .eq("id", roomId)
+        .single(),
+      client
+        .from("participants")
+        .select("id, name, is_libre, user_id")
+        .eq("room_id", roomId)
+        .order("joined_at", { ascending: true }),
+      client
+        .from("items")
+        .select("id, name, qty, price, split_mode")
+        .eq("room_id", roomId)
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }),
+      client
+        .from("item_claims")
+        .select("item_id, participant_id, slots, claimed_by_user_id")
+        .eq("room_id", roomId),
+      client
+        .from("room_wallets")
+        .select("id, label, account_details, fee_tag, qr_storage_path")
+        .eq("room_id", roomId)
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }),
+      client
+        .from("payments")
+        .select("id, from_participant_id, kind, amount, method, ref_no, status, display_time, reviewed_by_user_id")
+        .eq("room_id", roomId)
+        .order("created_at", { ascending: true })
     ]);
 
     if (roomRes.error) throw roomRes.error;
@@ -913,7 +951,7 @@
       debounceTimer = setTimeout(() => {
         debounceTimer = null;
         if (typeof onChange === "function") onChange();
-      }, 150);
+      }, REALTIME_DEBOUNCE_MS);
     };
 
     const handleTableEvent = (table) => (payload) => {
@@ -955,7 +993,7 @@
     const client = await getClient();
     const { data, error } = await client
       .from("saved_wallets")
-      .select("*")
+      .select("id, label, account_details, fee_tag, qr_storage_path")
       .order("created_at", { ascending: true });
     if (error) throw error;
 

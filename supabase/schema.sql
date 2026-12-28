@@ -24,9 +24,10 @@ create table if not exists public.rooms (
   claims_locked boolean not null default false,
   tax_percent numeric(5,2) not null default 0 check (tax_percent >= 0 and tax_percent <= 100),
   service_charge_percent numeric(5,2) not null default 0 check (service_charge_percent >= 0 and service_charge_percent <= 100),
-  flat_fee numeric(12,2) not null default 0 check (flat_fee >= 0),
+  flat_fee numeric(12,2) not null default 0 check (flat_fee >= 0 and flat_fee <= 1000000),
   discount_type text not null default 'fixed' check (discount_type in ('fixed', 'percent')),
-  discount_value numeric(12,2) not null default 0 check (discount_value >= 0),
+  discount_value numeric(12,2) not null default 0 check (discount_value >= 0 and discount_value <= 1000000),
+  constraint rooms_discount_bounds_chk check (discount_type <> 'percent' or discount_value <= 100),
   selected_wallet_id uuid null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -53,8 +54,8 @@ create table if not exists public.items (
   id uuid primary key default gen_random_uuid(),
   room_id uuid not null references public.rooms(id) on delete cascade,
   name text not null check (char_length(trim(name)) between 1 and 80),
-  qty integer not null default 1 check (qty >= 1),
-  price numeric(12,2) not null check (price >= 0),
+  qty integer not null default 1 check (qty >= 1 and qty <= 1000),
+  price numeric(12,2) not null check (price >= 0 and price <= 1000000),
   split_mode text not null default 'qty' check (split_mode in ('qty', 'shared')),
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
@@ -65,7 +66,7 @@ create table if not exists public.item_claims (
   room_id uuid not null references public.rooms(id) on delete cascade,
   item_id uuid not null references public.items(id) on delete cascade,
   participant_id uuid not null references public.participants(id) on delete cascade,
-  slots integer not null default 1 check (slots >= 1),
+  slots integer not null default 1 check (slots >= 1 and slots <= 1000),
   claimed_by_user_id uuid null references auth.users(id) on delete set null,
   updated_at timestamptz not null default now(),
   unique (item_id, participant_id)
@@ -100,7 +101,7 @@ create table if not exists public.payments (
   method text not null check (method in ('GCash', 'Maya', 'Bank Transfer', 'Cash')),
   ref_no text not null default '' check (char_length(ref_no) <= 40),
   status text not null default 'pending' check (status in ('pending', 'verified', 'declined', 'voided')),
-  display_time text not null default '',
+  display_time text not null default '' check (char_length(display_time) <= 16),
   submitted_by_user_id uuid null references auth.users(id) on delete set null,
   reviewed_by_user_id uuid null references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
@@ -126,17 +127,20 @@ create table if not exists public.saved_wallets (
 -- ----------------------------------------------------------------------------
 
 create index if not exists rooms_host_uid_idx on public.rooms (host_uid);
+create index if not exists rooms_host_expires_updated_idx on public.rooms (host_uid, expires_at desc, updated_at desc);
 create index if not exists rooms_taya_uid_idx on public.rooms (taya_uid) where taya_uid is not null;
 create index if not exists rooms_taya_participant_id_idx on public.rooms (taya_participant_id) where taya_participant_id is not null;
 create index if not exists rooms_selected_wallet_id_idx on public.rooms (selected_wallet_id) where selected_wallet_id is not null;
 create index if not exists rooms_expires_at_idx on public.rooms (expires_at);
 
 create index if not exists participants_room_id_idx on public.participants (room_id);
+create index if not exists participants_room_joined_idx on public.participants (room_id, joined_at asc);
 create index if not exists participants_user_id_idx on public.participants (user_id) where user_id is not null;
 create unique index if not exists participants_room_user_unique_idx on public.participants (room_id, user_id) where user_id is not null;
 create unique index if not exists participants_room_lower_name_unique_idx on public.participants (room_id, lower(trim(name)));
 
 create index if not exists items_room_id_idx on public.items (room_id);
+create index if not exists items_room_sort_created_idx on public.items (room_id, sort_order asc, created_at asc);
 
 create index if not exists item_claims_room_id_idx on public.item_claims (room_id);
 create index if not exists item_claims_item_id_idx on public.item_claims (item_id);
@@ -144,8 +148,12 @@ create index if not exists item_claims_participant_id_idx on public.item_claims 
 create index if not exists item_claims_claimed_by_user_id_idx on public.item_claims (claimed_by_user_id) where claimed_by_user_id is not null;
 
 create index if not exists room_wallets_room_id_idx on public.room_wallets (room_id);
+create index if not exists room_wallets_room_sort_created_idx on public.room_wallets (room_id, sort_order asc, created_at asc);
 
 create index if not exists payments_room_id_idx on public.payments (room_id);
+create index if not exists payments_room_created_idx on public.payments (room_id, created_at asc);
+create index if not exists payments_room_status_idx on public.payments (room_id, status);
+create index if not exists payments_room_participant_pending_idx on public.payments (room_id, from_participant_id) where status = 'pending';
 create index if not exists payments_from_participant_id_idx on public.payments (from_participant_id);
 create index if not exists payments_submitted_by_user_id_idx on public.payments (submitted_by_user_id) where submitted_by_user_id is not null;
 create index if not exists payments_reviewed_by_user_id_idx on public.payments (reviewed_by_user_id) where reviewed_by_user_id is not null;
@@ -202,6 +210,36 @@ $$;
 create trigger participants_cleanup_taya_before_delete
   before delete on public.participants
   for each row execute function private.participants_cleanup_taya_before_delete();
+
+-- Block direct client REST mutations of protected participant columns; force atomic RPCs
+create or replace function private.participants_guard_protected_columns()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+begin
+  if current_user = 'authenticated' then
+    if new.room_id is distinct from old.room_id then
+      raise exception 'participants.room_id is immutable';
+    end if;
+    if new.user_id is distinct from old.user_id then
+      raise exception 'Use atomic seat RPCs to bind or release participant user_id';
+    end if;
+    if new.is_libre is distinct from old.is_libre then
+      raise exception 'Use toggle_participant_libre RPC to update Libre status';
+    end if;
+    if new.joined_at is distinct from old.joined_at then
+      raise exception 'participants.joined_at is immutable';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger participants_guard_protected_columns
+  before update on public.participants
+  for each row execute function private.participants_guard_protected_columns();
 
 -- Block direct client REST mutations of protected room columns; allow SECURITY DEFINER RPCs
 create or replace function private.rooms_guard_protected_columns()
@@ -467,35 +505,53 @@ begin
 end;
 $$;
 
--- Scheduled/Edge-Function retention helper (NOT granted to authenticated)
-create or replace function private.purge_expired_rooms()
+-- Scheduled/Edge-Function retention helper (NOT granted to authenticated; bounded batch)
+create or replace function private.purge_expired_rooms(p_batch_limit integer default 50)
 returns jsonb
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
+  v_limit integer := greatest(1, least(100, coalesce(p_batch_limit, 50)));
   v_room_ids uuid[];
   v_paths text[];
   v_deleted integer := 0;
+  v_remaining integer := 0;
 begin
-  select coalesce(array_agg(id), array[]::uuid[])
+  select coalesce(array_agg(batch.id), array[]::uuid[])
     into v_room_ids
+    from (
+      select r.id
+        from public.rooms r
+       where r.expires_at <= now()
+       order by r.expires_at asc
+       limit v_limit
+    ) as batch;
+
+  if coalesce(array_length(v_room_ids, 1), 0) > 0 then
+    select coalesce(array_agg(rw.qr_storage_path), array[]::text[])
+      into v_paths
+      from public.room_wallets rw
+     where rw.room_id = any(v_room_ids)
+       and rw.qr_storage_path is not null
+       and rw.qr_storage_path like ('rooms/' || rw.room_id::text || '/%');
+
+    delete from public.rooms where id = any(v_room_ids);
+    get diagnostics v_deleted = row_count;
+  else
+    v_paths := array[]::text[];
+  end if;
+
+  select count(*)
+    into v_remaining
     from public.rooms
    where expires_at <= now();
 
-  select coalesce(array_agg(rw.qr_storage_path), array[]::text[])
-    into v_paths
-    from public.room_wallets rw
-   where rw.room_id = any(v_room_ids)
-     and rw.qr_storage_path is not null
-     and rw.qr_storage_path like ('rooms/' || rw.room_id::text || '/%');
-
-  delete from public.rooms where id = any(v_room_ids);
-  get diagnostics v_deleted = row_count;
-
   return jsonb_build_object(
     'deletedRooms', v_deleted,
+    'hasMore', (v_remaining > 0),
+    'remainingExpired', v_remaining,
     'expiredRoomIds', to_jsonb(coalesce(v_room_ids, array[]::uuid[])),
     'storagePathsToRemove', to_jsonb(coalesce(v_paths, array[]::text[]))
   );
@@ -510,7 +566,7 @@ revoke all on function private.is_room_taya_or_host(uuid) from public, anon;
 revoke all on function private.is_room_claims_locked(uuid) from public, anon;
 revoke all on function private.is_room_member(uuid) from public, anon;
 revoke all on function private.generate_live_room_code() from public, anon;
-revoke all on function private.purge_expired_rooms() from public, anon, authenticated;
+revoke all on function private.purge_expired_rooms(integer) from public, anon, authenticated;
 
 grant execute on function private.is_permanent_user() to authenticated;
 grant execute on function private.room_host_uid(uuid) to authenticated;
@@ -691,9 +747,9 @@ create policy "saved_wallets_delete_owner" on public.saved_wallets for delete to
 -- ----------------------------------------------------------------------------
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('wallet-qrs', 'wallet-qrs', false, 5242880, array['image/jpeg', 'image/png', 'image/webp'])
+values ('wallet-qrs', 'wallet-qrs', false, 3145728, array['image/jpeg', 'image/png', 'image/webp'])
 on conflict (id) do update
-set public = false, file_size_limit = 5242880, allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
+set public = false, file_size_limit = 3145728, allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
 
 create policy "wallet_qrs_user_select" on storage.objects for select to authenticated
   using (bucket_id = 'wallet-qrs' and (storage.foldername(name))[1] = 'users' and (storage.foldername(name))[2] = (select auth.uid())::text);
@@ -1605,9 +1661,9 @@ end;
 $$;
 
 -- Service-role-only wrappers for scheduled Edge Function maintenance
-create or replace function public.admin_purge_expired_rooms()
+create or replace function public.admin_purge_expired_rooms(p_batch_limit integer default 50)
 returns jsonb language sql security definer set search_path = '' as $$
-  select private.purge_expired_rooms();
+  select private.purge_expired_rooms(p_batch_limit);
 $$;
 
 create or replace function public.admin_list_stale_anon_users(p_limit integer default 100)
@@ -1621,8 +1677,8 @@ returns uuid[] language sql security definer set search_path = '' as $$
   ) u;
 $$;
 
-revoke all on function public.admin_purge_expired_rooms() from public, anon, authenticated;
-grant execute on function public.admin_purge_expired_rooms() to service_role;
+revoke all on function public.admin_purge_expired_rooms(integer) from public, anon, authenticated;
+grant execute on function public.admin_purge_expired_rooms(integer) to service_role;
 revoke all on function public.admin_list_stale_anon_users(integer) from public, anon, authenticated;
 grant execute on function public.admin_list_stale_anon_users(integer) to service_role;
 revoke all on function public.toggle_all_shared_claims(uuid, uuid, boolean) from public, anon;

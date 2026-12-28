@@ -372,4 +372,42 @@ function makeSession(overrides = {}) {
   assert.equal(res.sharesById.get("p2").totalOwed, 0);
 }
 
-console.log("ALL 19 RECEIVO v2.3 MATH & SECURITY SCENARIOS PASSED!");
+// 20. Latecomer joining active receipt leaves totals unchanged until claiming, then triggers exact refund on already-paid shared dish
+{
+  const s = makeSession({
+    taxPercent: 12,
+    items: [{
+      id: "i1", name: "Crispy Pata", qty: 1, price: 300, splitMode: "shared",
+      claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }]
+    }],
+    payments: [
+      { id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 168, method: "GCash", status: "verified" }
+    ]
+  });
+  const before = calculateShares(s);
+  assert.equal(before.sharesById.get("p1").totalOwed, 168);
+  assert.equal(before.sharesById.get("p2").totalOwed, 168);
+  assert.equal(before.allSettled, true);
+
+  // Latecomer Kai added with 0 claims -> totals & settled state completely untouched
+  s.participants.push({ id: "p3", name: "Kai", isLibre: false });
+  const afterJoinIdle = calculateShares(s);
+  assert.equal(afterJoinIdle.sharesById.get("p1").totalOwed, 168);
+  assert.equal(afterJoinIdle.sharesById.get("p2").totalOwed, 168);
+  assert.equal(afterJoinIdle.sharesById.get("p3").totalOwed, 0);
+  assert.equal(afterJoinIdle.allSettled, true);
+
+  // Kai claims a share of the already-paid Crispy Pata -> 336 / 3 = 112 each; Sam is now overpaid by 56
+  s.items[0].claims.push({ participantId: "p3", slots: 1 });
+  const afterClaim = calculateShares(s);
+  assert.equal(afterClaim.sharesById.get("p1").totalOwed, 112);
+  assert.equal(afterClaim.sharesById.get("p2").totalOwed, 112);
+  assert.equal(afterClaim.sharesById.get("p2").status, "overpaid");
+  assert.equal(afterClaim.sharesById.get("p2").overpaid, 56);
+  assert.equal(afterClaim.sharesById.get("p3").totalOwed, 112);
+  assert.equal(afterClaim.sharesById.get("p3").status, "unpaid");
+  assert.equal(afterClaim.tayaRefundOwed, 56);
+  assert.equal(afterClaim.allSettled, false);
+}
+
+console.log("ALL 20 RECEIVO MATH & SECURITY SCENARIOS PASSED!");

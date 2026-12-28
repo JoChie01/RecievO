@@ -816,9 +816,14 @@ let lastStampKey = "";
 let summaryCopiedTimer = null;
 let isSummaryCopiedStamp = false;
 
-// Transient UI state for Stage 1 (Lobby)
+// Transient UI state for Stage 1 (Lobby) & Manage Squad Modal
 let memberDraft = "";
 let memberFormError = "";
+let squadAddDraft = "";
+let squadAddError = "";
+let renamingParticipantId = null;
+let renameDraft = "";
+let renameError = "";
 
 // Transient UI state for Stage 2 (Roulette)
 let isSpinning = false;
@@ -1133,6 +1138,42 @@ function isLiveMode(session = state) {
 
 function isLiveHost(session = state) {
   return Boolean(isLiveMode(session) && authUser && session.hostUid === authUser.id);
+}
+
+function canManageSquad(session = state) {
+  return !isLiveMode(session) || isLiveHost(session);
+}
+
+function getParticipantRemovalGuard(participant, session = state) {
+  if (!participant) return { canRemove: false, reason: "missing", label: "Unavailable" };
+  if (session.tayaId && participant.id === session.tayaId) {
+    return { canRemove: false, reason: "is_taya", label: "Taya" };
+  }
+  if (isLiveMode(session) && authUser && participant.userId === authUser.id) {
+    return { canRemove: false, reason: "is_host", label: "Host" };
+  }
+  const hasClaims = Array.isArray(session.items) && session.items.some(
+    (it) => Array.isArray(it.claims) && it.claims.some(
+      (c) => c.participantId === participant.id && (Number(c.slots) || 0) > 0
+    )
+  );
+  if (hasClaims) {
+    return { canRemove: false, reason: "has_claims", label: "Has claims" };
+  }
+  const activePays = Array.isArray(session.payments)
+    ? session.payments.filter(
+        (pay) => pay.fromParticipantId === participant.id && (pay.status === "pending" || pay.status === "verified")
+      )
+    : [];
+  if (activePays.length > 0) {
+    const hasVerified = activePays.some((pay) => pay.status === "verified");
+    return { canRemove: false, reason: "has_payments", label: hasVerified ? "Paid" : "Pending" };
+  }
+  const otherPayers = (session.participants || []).filter((p) => !p.isLibre && p.id !== participant.id).length;
+  if (!participant.isLibre && otherPayers < 1) {
+    return { canRemove: false, reason: "min_one_payer", label: "Sole payer" };
+  }
+  return { canRemove: true, reason: null, label: "" };
 }
 
 function isActualTaya(session = state) {
@@ -1457,15 +1498,25 @@ function handleAddMember(rawName) {
       showToast("Reconnecting\u2026 please wait.", "warn");
       return;
     }
-    if (!isViewerTaya() && !isLiveHost()) {
-      showToast("Only the Host or Taya can add members.", "warn");
+    if (!isLiveHost()) {
+      showToast("Only the Host can add members in Live mode.", "warn");
       return;
     }
     memberDraft = "";
     memberFormError = "";
     runLockedAction("add-member", () =>
-      window.ReceivoCloud.addParticipant(state.liveRoomId, trimmed)
-        .then(() => {
+      window.ReceivoCloud.hostAddParticipant(state.liveRoomId, trimmed)
+        .then((res) => {
+          if (res && res.ok === false) {
+            const msgMap = {
+              forbidden: "Only the Host can add members.",
+              duplicate_name: `"${trimmed}" is already in the squad.`,
+              room_full: "This live room has reached the 40-member limit.",
+              invalid_name: "Enter a valid name (1–28 characters)."
+            };
+            showToast(msgMap[res.reason] || "Could not add member.", "warn");
+            return;
+          }
           showToast(`${trimmed} added to the live lobby.`);
           return refreshLiveRoomSilently();
         })
@@ -3403,6 +3454,389 @@ function openBillsDialog() {
   }
 }
 
+/* --- Scoped Add / Manage Squad Modal (Stages 3 & 4) --- */
+
+function resetSquadModalTransientState() {
+  squadAddDraft = "";
+  squadAddError = "";
+  renamingParticipantId = null;
+  renameDraft = "";
+  renameError = "";
+}
+
+function renderSquadDialogBody() {
+  const body = document.getElementById("squadDialogBody");
+  if (!body) return;
+  if (!canManageSquad()) {
+    closeDialogById("squadDialog");
+    return;
+  }
+
+  const live = isLiveMode();
+  const writeDisabled = isLiveWriteBlocked();
+
+  const rowsHtml = state.participants.map((p) => {
+    const isTaya = p.id === state.tayaId;
+    const isMeLive = live && authUser && p.userId === authUser.id;
+    const variant = isTaya ? "taya" : p.isLibre ? "libre" : "default";
+    const guard = getParticipantRemovalGuard(p, state);
+    const isRenaming = renamingParticipantId === p.id;
+
+    if (isRenaming) {
+      return `
+        <li class="squad-manage-row">
+          <form class="squad-rename-form" data-squad-rename-id="${escapeHtml(p.id)}" novalidate>
+            <label class="field-label" for="squadRenameInput">Rename ${escapeHtml(p.name)}</label>
+            <div class="squad-rename-row">
+              <input
+                id="squadRenameInput"
+                class="text-input squad-rename-input"
+                type="text"
+                autocomplete="off"
+                maxlength="28"
+                value="${escapeHtml(renameDraft)}"
+                placeholder="Friend's name"
+                aria-invalid="${renameError ? "true" : "false"}"
+                ${renameError ? 'aria-describedby="squadRenameError"' : ""}
+              >
+              <button type="submit" class="btn-primary btn-accent btn-micro" ${writeDisabled ? "disabled" : ""}>Save</button>
+              <button type="button" class="btn-ghost btn-micro" data-squad-action="cancel-rename">Cancel</button>
+            </div>
+            ${renameError ? `<p id="squadRenameError" class="field-error" role="alert">${escapeHtml(renameError)}</p>` : ""}
+          </form>
+        </li>
+      `;
+    }
+
+    return `
+      <li class="squad-manage-row">
+        <div class="squad-manage-main">
+          <div class="squad-manage-person">
+            <span class="avatar-chip" data-variant="${variant}" aria-hidden="true">${escapeHtml(getInitials(p.name))}</span>
+            <div class="squad-manage-meta">
+              <span class="squad-manage-name">${escapeHtml(p.name)}${isMeLive ? " (You)" : ""}</span>
+              <div class="squad-manage-tags">
+                ${isTaya ? `<span class="pill-tag" data-tone="taya">Taya</span>` : ""}
+                ${p.isLibre ? `<span class="pill-tag" data-tone="libre">Libre</span>` : ""}
+                ${live ? `<span class="pill-tag" data-tone="${p.userId ? "libre" : "neutral"}">${p.userId ? "Joined" : "Open Seat"}</span>` : ""}
+              </div>
+            </div>
+          </div>
+          <div class="squad-manage-actions">
+            <button
+              type="button"
+              class="btn-ghost btn-micro"
+              data-squad-action="start-rename"
+              data-id="${escapeHtml(p.id)}"
+              ${writeDisabled ? "disabled" : ""}
+            >Rename</button>
+            ${guard.canRemove
+              ? `<button type="button" class="btn-ghost btn-micro btn-danger-ghost" data-squad-action="remove" data-id="${escapeHtml(p.id)}" aria-label="Remove ${escapeHtml(p.name)}" ${writeDisabled ? "disabled" : ""}>Remove</button>`
+              : `<button type="button" class="squad-lock-btn" disabled aria-label="Cannot remove ${escapeHtml(p.name)}: ${escapeHtml(guard.label)}" title="Cannot remove: ${escapeHtml(guard.label)}">${escapeHtml(guard.label)}</button>`
+            }
+          </div>
+        </div>
+      </li>
+    `;
+  }).join("");
+
+  body.innerHTML = `
+    <form id="squadAddForm" class="squad-manage-form" novalidate>
+      <label class="field-label" for="squadAddNameInput">Add latecomer</label>
+      <div class="member-input-row">
+        <input
+          id="squadAddNameInput"
+          class="text-input"
+          type="text"
+          autocomplete="off"
+          maxlength="28"
+          value="${escapeHtml(squadAddDraft)}"
+          placeholder="Latecomer's name (e.g. Kai)"
+          aria-invalid="${squadAddError ? "true" : "false"}"
+          ${squadAddError ? 'aria-describedby="squadAddError"' : ""}
+        >
+        <button type="submit" class="btn-primary btn-accent" ${writeDisabled ? "disabled" : ""}>Add</button>
+      </div>
+      ${squadAddError ? `<p id="squadAddError" class="field-error" role="alert">${escapeHtml(squadAddError)}</p>` : ""}
+    </form>
+
+    <div class="squad-meta-row">
+      <span>Squad (${state.participants.length}/40)</span>
+      <span>${live ? "New seats appear in Claim Your Seat" : "Added with \u20B10.00 until claimed"}</span>
+    </div>
+
+    <ul class="squad-manage-list" id="squadManageList">${rowsHtml}</ul>
+  `;
+}
+
+function openSquadDialog() {
+  if (!canManageSquad()) return;
+  const dlg = document.getElementById("squadDialog");
+  if (!dlg) return;
+  resetSquadModalTransientState();
+  renderSquadDialogBody();
+  if (!dlg.open && typeof dlg.showModal === "function") {
+    dlg.showModal();
+  }
+  const inp = document.getElementById("squadAddNameInput");
+  if (inp) inp.focus();
+}
+
+function handleSquadAddLatecomer(rawName) {
+  if (!canManageSquad()) return;
+  const trimmed = String(rawName || "").trim();
+  if (!trimmed) {
+    squadAddDraft = rawName || "";
+    squadAddError = "Enter a friend's name first.";
+    renderSquadDialogBody();
+    const inp = document.getElementById("squadAddNameInput");
+    if (inp) inp.focus();
+    return;
+  }
+  if (trimmed.length > 28) {
+    squadAddDraft = rawName;
+    squadAddError = "Name must be 28 characters or fewer.";
+    renderSquadDialogBody();
+    return;
+  }
+  if (state.participants.length >= 40) {
+    squadAddDraft = rawName;
+    squadAddError = "Squad limit reached (max 40 members).";
+    renderSquadDialogBody();
+    return;
+  }
+  const duplicate = state.participants.some(
+    (p) => p.name.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (duplicate) {
+    squadAddDraft = rawName;
+    squadAddError = `"${trimmed}" is already in the squad.`;
+    renderSquadDialogBody();
+    const inp = document.getElementById("squadAddNameInput");
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+    return;
+  }
+
+  if (isLiveMode()) {
+    if (isLiveWriteBlocked()) {
+      showToast("Reconnecting\u2026 please wait.", "warn");
+      return;
+    }
+    squadAddDraft = "";
+    squadAddError = "";
+    runLockedAction("squad-add-latecomer", () =>
+      window.ReceivoCloud.hostAddParticipant(state.liveRoomId, trimmed)
+        .then((res) => {
+          if (!res || !res.ok) {
+            const msgMap = {
+              forbidden: "Only the Host can add squad members.",
+              duplicate_name: `"${trimmed}" is already in the squad.`,
+              room_full: "This live room has reached the 40-member limit.",
+              invalid_name: "Enter a valid name (1–28 characters)."
+            };
+            squadAddError = msgMap[res && res.reason] || "Could not add latecomer.";
+            renderSquadDialogBody();
+            return;
+          }
+          SoundFX.playClick();
+          showToast(`${trimmed} added — open seat is live in Claim Your Seat.`);
+          return refreshLiveRoomSilently().then(() => {
+            renderSquadDialogBody();
+            const inp = document.getElementById("squadAddNameInput");
+            if (inp) inp.focus();
+          });
+        })
+        .catch((err) => {
+          squadAddError = formatFriendlyError(err, "Could not add latecomer.");
+          renderSquadDialogBody();
+        })
+    );
+    return;
+  }
+
+  state.participants.push({
+    id: makeId("p"),
+    name: trimmed,
+    isLibre: false,
+    userId: null
+  });
+  squadAddDraft = "";
+  squadAddError = "";
+  SoundFX.playClick();
+  showToast(`${trimmed} added to the squad.`);
+  render();
+  renderSquadDialogBody();
+  const inp = document.getElementById("squadAddNameInput");
+  if (inp) inp.focus();
+}
+
+function handleSquadStartRename(participantId) {
+  if (!canManageSquad()) return;
+  const target = getParticipant(participantId);
+  if (!target) return;
+  renamingParticipantId = target.id;
+  renameDraft = target.name;
+  renameError = "";
+  renderSquadDialogBody();
+  const inp = document.getElementById("squadRenameInput");
+  if (inp) {
+    inp.focus();
+    inp.select();
+  }
+}
+
+function handleSquadSaveRename(participantId, rawName) {
+  if (!canManageSquad()) return;
+  const target = getParticipant(participantId);
+  if (!target) return;
+
+  const trimmed = String(rawName || "").trim();
+  if (!trimmed) {
+    renameDraft = rawName || "";
+    renameError = "Name cannot be empty.";
+    renderSquadDialogBody();
+    const inp = document.getElementById("squadRenameInput");
+    if (inp) inp.focus();
+    return;
+  }
+  if (trimmed.length > 28) {
+    renameDraft = rawName;
+    renameError = "Name must be 28 characters or fewer.";
+    renderSquadDialogBody();
+    return;
+  }
+  const duplicate = state.participants.some(
+    (p) => p.id !== target.id && p.name.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (duplicate) {
+    renameDraft = rawName;
+    renameError = `"${trimmed}" is already in the squad.`;
+    renderSquadDialogBody();
+    const inp = document.getElementById("squadRenameInput");
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+    return;
+  }
+
+  if (trimmed === target.name) {
+    renamingParticipantId = null;
+    renameDraft = "";
+    renameError = "";
+    renderSquadDialogBody();
+    return;
+  }
+
+  if (isLiveMode()) {
+    if (isLiveWriteBlocked()) {
+      showToast("Reconnecting\u2026 please wait.", "warn");
+      return;
+    }
+    runLockedAction(`squad-rename-${target.id}`, () =>
+      window.ReceivoCloud.hostRenameParticipant(state.liveRoomId, target.id, trimmed)
+        .then((res) => {
+          if (!res || !res.ok) {
+            const msgMap = {
+              forbidden: "Only the Host can rename squad members.",
+              duplicate_name: `"${trimmed}" is already in the squad.`,
+              invalid_name: "Enter a valid name (1–28 characters)."
+            };
+            renameError = msgMap[res && res.reason] || "Could not rename member.";
+            renderSquadDialogBody();
+            return;
+          }
+          renamingParticipantId = null;
+          renameDraft = "";
+          renameError = "";
+          SoundFX.playClick();
+          showToast(`Renamed to ${trimmed}.`);
+          return refreshLiveRoomSilently().then(() => renderSquadDialogBody());
+        })
+        .catch((err) => {
+          renameError = formatFriendlyError(err, "Could not rename member.");
+          renderSquadDialogBody();
+        })
+    );
+    return;
+  }
+
+  target.name = trimmed;
+  renamingParticipantId = null;
+  renameDraft = "";
+  renameError = "";
+  SoundFX.playClick();
+  showToast(`Renamed to ${trimmed}.`);
+  render();
+  renderSquadDialogBody();
+}
+
+function handleSquadRemoveLatecomer(participantId, triggerEl = null) {
+  if (!canManageSquad()) return;
+  const target = getParticipant(participantId);
+  if (!target) return;
+
+  const guard = getParticipantRemovalGuard(target, state);
+  if (!guard.canRemove) {
+    showToast(`Cannot remove ${target.name} (${guard.label}).`, "warn");
+    renderSquadDialogBody();
+    return;
+  }
+
+  confirmTap(
+    `squad-remove-${target.id}`,
+    `Remove ${target.name} from this receipt? Tap again to confirm.`,
+    () => {
+      if (isLiveMode()) {
+        if (isLiveWriteBlocked()) {
+          showToast("Reconnecting\u2026 please wait.", "warn");
+          return;
+        }
+        runLockedAction(`squad-remove-${target.id}`, () =>
+          window.ReceivoCloud.hostRemoveUnclaimedParticipant(state.liveRoomId, target.id)
+            .then((res) => {
+              if (!res || !res.ok) {
+                const msgMap = {
+                  forbidden: "Only the Host can remove members.",
+                  is_taya: "Cannot remove the Taya.",
+                  has_claims: `${target.name} already claimed items.`,
+                  has_payments: `${target.name} already has recorded payments.`,
+                  cannot_remove_host_seat: "Host cannot remove their own seat.",
+                  min_one_payer: "At least 1 paying member is required."
+                };
+                showToast(msgMap[res && res.reason] || "Could not remove member.", "warn");
+                return refreshLiveRoomSilently().then(() => renderSquadDialogBody());
+              }
+              SoundFX.playClick();
+              showToast(`${target.name} removed from the squad.`);
+              return refreshLiveRoomSilently().then(() => renderSquadDialogBody());
+            })
+            .catch((err) => {
+              showToast(formatFriendlyError(err, "Could not remove member."), "warn");
+            })
+        );
+        return;
+      }
+
+      state.participants = state.participants.filter((p) => p.id !== target.id);
+      state.payments = state.payments.filter((pay) => pay.fromParticipantId !== target.id);
+      SoundFX.playClick();
+      showToast(`${target.name} removed from the squad.`);
+      render();
+      if (state.participants.length < 2) {
+        closeDialogById("squadDialog");
+      } else {
+        renderSquadDialogBody();
+      }
+    },
+    triggerEl,
+    "Del?"
+  );
+}
+
 /* --------------------------------------------------------------------------
    7B. v2.0 Hybrid Live Rooms, Auth Sheet, Invite Ticket & Silent Guest Join
    -------------------------------------------------------------------------- */
@@ -3564,6 +3998,8 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
     }
     const invDlg = document.getElementById("inviteDialog");
     if (invDlg && invDlg.open) renderInviteDialogBody();
+    const sqDlg = document.getElementById("squadDialog");
+    if (sqDlg && sqDlg.open && !renamingParticipantId) renderSquadDialogBody();
     lastLiveRefreshCompletedAt = Date.now();
     if (liveConnectionStatus !== "connected") {
       liveConnectionStatus = "connected";
@@ -4951,6 +5387,7 @@ function renderLobbyStage() {
   const libreCount = state.participants.length - payers.length;
   const live = isLiveMode();
   const canEditLobby = !live || isLiveHost() || isViewerTaya();
+  const canAddInLobby = !live || isLiveHost();
 
   const modeBannerHtml = live
     ? `
@@ -4993,7 +5430,7 @@ function renderLobbyStage() {
       >
     </div>
 
-    ${canEditLobby ? `
+    ${canAddInLobby ? `
       <form id="addMemberForm" class="member-form" novalidate>
         <label class="field-label" for="memberNameInput">Add barkada member</label>
         <div class="member-input-row">
@@ -5281,8 +5718,12 @@ function renderTayaEntryStage() {
   const taya = getParticipant(state.tayaId);
   const tayaName = taya ? taya.name : "Taya";
   const canEdit = isViewerTaya();
+  const showManageSquad = canManageSquad();
   const totals = computeBillTotals(state);
   const handoffBannerHtml = renderPendingTayaHandoffBannerHtml();
+  const squadBtnHtml = showManageSquad
+    ? `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro" ${isLiveWriteBlocked() ? "disabled" : ""}>+ Squad</button>`
+    : "";
 
   const itemsListHtml = state.items.length === 0
     ? `
@@ -5344,9 +5785,12 @@ function renderTayaEntryStage() {
       : `Waiting for <strong>${escapeHtml(tayaName)}</strong> to finish encoding... Switch <strong>Viewing as</strong> above if you are ${escapeHtml(tayaName)}.`;
 
     return `
-      <div>
-        <h1 class="stage-heading">Receipt Preview</h1>
-        <p class="stage-subcopy">Only the Taya can add or edit items and charges.</p>
+      <div class="stage-header-bar">
+        <div>
+          <h1 class="stage-heading">Receipt Preview</h1>
+          <p class="stage-subcopy">Only the Taya can add or edit items and charges.</p>
+        </div>
+        ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
       </div>
 
       ${handoffBannerHtml}
@@ -5380,9 +5824,12 @@ function renderTayaEntryStage() {
       : "Enter the total line price for all slots combined.";
 
   return `
-    <div>
-      <h1 class="stage-heading">Encode Receipt</h1>
-      <p class="stage-subcopy">Add each dish from the bill, then set optional VAT, service charge, or promo.</p>
+    <div class="stage-header-bar">
+      <div>
+        <h1 class="stage-heading">Encode Receipt</h1>
+        <p class="stage-subcopy">Add each dish from the bill, then set optional VAT, service charge, or promo.</p>
+      </div>
+      ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
     </div>
 
     ${handoffBannerHtml}
@@ -6457,13 +6904,23 @@ function renderClaimSettleStage(calc) {
       ? `Locked to <strong>${escapeHtml(viewerName)}</strong>&apos;s seat &middot; live sync active.`
       : `Tap what <strong>${escapeHtml(viewerName)}</strong> ate. Switch <strong>Viewing as</strong> above for each friend.`;
 
+  const showManageSquad = canManageSquad();
+  const headerActionsHtml = (showManageSquad || canEditBill)
+    ? `
+      <div class="stage-header-actions">
+        ${showManageSquad ? `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro" ${isLiveWriteBlocked() ? "disabled" : ""}>+ Squad</button>` : ""}
+        ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost btn-micro">&larr; Edit Bill</button>` : ""}
+      </div>
+    `
+    : "";
+
   return `
     <div class="stage-header-bar">
       <div>
         <h1 class="stage-heading">${stageHeadingText}</h1>
         <p class="stage-subcopy">${stageSubcopyHtml}</p>
       </div>
-      ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost">&larr; Edit Bill</button>` : ""}
+      ${headerActionsHtml}
     </div>
 
     ${renderPendingTayaHandoffBannerHtml()}
@@ -6692,6 +7149,14 @@ function bindRouletteEvents() {
 }
 
 function bindTayaEntryEvents() {
+  const openSquadBtn = document.getElementById("openSquadModalBtn");
+  if (openSquadBtn) {
+    openSquadBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      openSquadDialog();
+    });
+  }
+
   const inlineHandoffBtn = document.getElementById("inlineTayaHandoffBtn");
   if (inlineHandoffBtn && state.tayaId) {
     inlineHandoffBtn.addEventListener("click", () => {
@@ -6904,6 +7369,14 @@ function bindClaimSettleEvents() {
   const backBtn = document.getElementById("backToEncodeBtn");
   if (backBtn) {
     backBtn.addEventListener("click", () => goToStage("taya-entry"));
+  }
+
+  const openSquadBtn = document.getElementById("openSquadModalBtn");
+  if (openSquadBtn) {
+    openSquadBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      openSquadDialog();
+    });
   }
 
   const inlineViewerSelect = document.getElementById("inlineViewerSelect");
@@ -8023,7 +8496,7 @@ function initEventListeners() {
     btn.addEventListener("click", () => closeDialogById(btn.dataset.closeDialog));
   });
 
-  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog"].forEach((dlgId) => {
+  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog", "squadDialog"].forEach((dlgId) => {
     const dlg = document.getElementById(dlgId);
     if (!dlg) return;
     // Light dismiss when clicking backdrop
@@ -8035,6 +8508,11 @@ function initEventListeners() {
         if (authUser && window.ReceivoCloud && window.ReceivoCloud.isPermanentUser(authUser)) {
           setPendingGoLiveFlag(false);
         }
+      });
+    }
+    if (dlgId === "squadDialog") {
+      dlg.addEventListener("close", () => {
+        resetSquadModalTransientState();
       });
     }
   });
@@ -8320,6 +8798,64 @@ function initEventListeners() {
     qrBody.addEventListener("click", (event) => {
       const btn = event.target.closest("button[data-qr-copy]");
       if (btn) handleCopyWalletDetails(btn.dataset.qrCopy, btn);
+    });
+  }
+
+  const squadBody = document.getElementById("squadDialogBody");
+  if (squadBody) {
+    squadBody.addEventListener("input", (event) => {
+      if (event.target.id === "squadAddNameInput") {
+        squadAddDraft = event.target.value;
+        if (squadAddError) {
+          squadAddError = "";
+          event.target.setAttribute("aria-invalid", "false");
+          event.target.removeAttribute("aria-describedby");
+          const errEl = document.getElementById("squadAddError");
+          if (errEl) errEl.remove();
+        }
+      } else if (event.target.id === "squadRenameInput") {
+        renameDraft = event.target.value;
+        if (renameError) {
+          renameError = "";
+          event.target.setAttribute("aria-invalid", "false");
+          event.target.removeAttribute("aria-describedby");
+          const errEl = document.getElementById("squadRenameError");
+          if (errEl) errEl.remove();
+        }
+      }
+    });
+    squadBody.addEventListener("submit", (event) => {
+      if (event.target.id === "squadAddForm") {
+        event.preventDefault();
+        const inp = document.getElementById("squadAddNameInput");
+        handleSquadAddLatecomer(inp ? inp.value : squadAddDraft);
+        return;
+      }
+      const renameId = event.target.dataset && event.target.dataset.squadRenameId;
+      if (renameId) {
+        event.preventDefault();
+        const inp = document.getElementById("squadRenameInput");
+        handleSquadSaveRename(renameId, inp ? inp.value : renameDraft);
+      }
+    });
+    squadBody.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-squad-action]");
+      if (!btn || btn.disabled) return;
+      const action = btn.dataset.squadAction;
+      const pid = btn.dataset.id;
+      if (action === "start-rename" && pid) {
+        SoundFX.playClick();
+        handleSquadStartRename(pid);
+      } else if (action === "cancel-rename") {
+        SoundFX.playClick();
+        renamingParticipantId = null;
+        renameDraft = "";
+        renameError = "";
+        renderSquadDialogBody();
+      } else if (action === "remove" && pid) {
+        SoundFX.playClick();
+        handleSquadRemoveLatecomer(pid, btn);
+      }
     });
   }
 

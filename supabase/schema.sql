@@ -616,16 +616,16 @@ create policy "rooms_update_host_or_taya" on public.rooms for update to authenti
 create policy "rooms_delete_host" on public.rooms for delete to authenticated
   using (host_uid = (select auth.uid()));
 
--- PARTICIPANTS
+-- PARTICIPANTS (Host-only direct writes; guests claim seats via claim_room_seat RPC)
 create policy "participants_select_member" on public.participants for select to authenticated
   using ((select private.is_room_member(room_id)));
 
-create policy "participants_insert_host_or_taya" on public.participants for insert to authenticated
-  with check ((select private.is_room_taya_or_host(room_id)));
+create policy "participants_insert_host" on public.participants for insert to authenticated
+  with check ((select private.is_room_host(room_id)));
 
-create policy "participants_update_host_or_taya" on public.participants for update to authenticated
-  using ((select private.is_room_taya_or_host(room_id)))
-  with check ((select private.is_room_taya_or_host(room_id)));
+create policy "participants_update_host" on public.participants for update to authenticated
+  using ((select private.is_room_host(room_id)))
+  with check ((select private.is_room_host(room_id)));
 
 create policy "participants_delete_host" on public.participants for delete to authenticated
   using ((select private.is_room_host(room_id)));
@@ -1412,6 +1412,143 @@ begin
 end;
 $$;
 
+-- Host-only latecomer addition RPC (validates duplicate/length/cap & fires Realtime INSERT)
+create or replace function public.host_add_participant(
+  p_room_id uuid,
+  p_name text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_trimmed text := trim(coalesce(p_name, ''));
+  v_member_count integer;
+  v_new_id uuid;
+begin
+  if v_uid is null or not private.is_room_host(p_room_id) then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  perform 1 from public.rooms where id = p_room_id and expires_at > now() for update;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
+
+  if char_length(v_trimmed) < 1 or char_length(v_trimmed) > 40 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_name');
+  end if;
+
+  select count(*) into v_member_count from public.participants where room_id = p_room_id;
+  if v_member_count >= 40 then return jsonb_build_object('ok', false, 'reason', 'room_full'); end if;
+
+  if exists (select 1 from public.participants where room_id = p_room_id and lower(trim(name)) = lower(v_trimmed)) then
+    return jsonb_build_object('ok', false, 'reason', 'duplicate_name');
+  end if;
+
+  insert into public.participants (room_id, user_id, name, is_libre)
+  values (p_room_id, null, v_trimmed, false)
+  returning id into v_new_id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'participant', jsonb_build_object('id', v_new_id, 'name', v_trimmed, 'isLibre', false, 'userId', null)
+  );
+end;
+$$;
+
+-- Host-only participant rename RPC (preserves participant ID, claims & payments)
+create or replace function public.host_rename_participant(
+  p_room_id uuid,
+  p_participant_id uuid,
+  p_new_name text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_trimmed text := trim(coalesce(p_new_name, ''));
+  v_part record;
+begin
+  if v_uid is null or not private.is_room_host(p_room_id) then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  perform 1 from public.rooms where id = p_room_id and expires_at > now() for update;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
+
+  if char_length(v_trimmed) < 1 or char_length(v_trimmed) > 40 then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_name');
+  end if;
+
+  select id, name into v_part
+    from public.participants
+   where id = p_participant_id and room_id = p_room_id for update;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'participant_not_found'); end if;
+
+  if exists (
+    select 1 from public.participants
+     where room_id = p_room_id and id <> p_participant_id and lower(trim(name)) = lower(v_trimmed)
+  ) then
+    return jsonb_build_object('ok', false, 'reason', 'duplicate_name');
+  end if;
+
+  update public.participants set name = v_trimmed where id = p_participant_id and room_id = p_room_id;
+  return jsonb_build_object('ok', true, 'participantId', p_participant_id, 'name', v_trimmed);
+end;
+$$;
+
+-- Guarded Host-only removal of unclaimed/unpaid latecomer (blocks Taya, claims & active payments)
+create or replace function public.host_remove_unclaimed_participant(
+  p_room_id uuid,
+  p_participant_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := (select auth.uid());
+  v_room record;
+  v_part record;
+  v_other_payers integer;
+begin
+  if v_uid is null or not private.is_room_host(p_room_id) then
+    return jsonb_build_object('ok', false, 'reason', 'forbidden');
+  end if;
+
+  select id, taya_participant_id into v_room
+    from public.rooms where id = p_room_id and expires_at > now() for update;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'room_not_found'); end if;
+
+  select id, user_id, is_libre into v_part
+    from public.participants where id = p_participant_id and room_id = p_room_id for update;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'participant_not_found'); end if;
+
+  if v_part.user_id = v_uid then return jsonb_build_object('ok', false, 'reason', 'cannot_remove_host_seat'); end if;
+  if v_room.taya_participant_id = v_part.id then return jsonb_build_object('ok', false, 'reason', 'is_taya'); end if;
+  if exists (select 1 from public.item_claims where room_id = p_room_id and participant_id = v_part.id and slots > 0) then
+    return jsonb_build_object('ok', false, 'reason', 'has_claims');
+  end if;
+  if exists (select 1 from public.payments where room_id = p_room_id and from_participant_id = v_part.id and status in ('pending', 'verified')) then
+    return jsonb_build_object('ok', false, 'reason', 'has_payments');
+  end if;
+
+  if not v_part.is_libre then
+    select count(*) into v_other_payers
+      from public.participants where room_id = p_room_id and is_libre = false and id <> v_part.id;
+    if v_other_payers < 1 then return jsonb_build_object('ok', false, 'reason', 'min_one_payer'); end if;
+  end if;
+
+  delete from public.participants where id = v_part.id and room_id = p_room_id;
+  return jsonb_build_object('ok', true, 'participantId', v_part.id);
+end;
+$$;
+
 -- Server-validated member repayment submission (anti-spam + non-Libre/non-Taya guard)
 create or replace function public.submit_member_payment(
   p_room_id uuid,
@@ -1695,6 +1832,9 @@ revoke all on function public.host_release_seat(uuid, uuid) from public, anon;
 revoke all on function public.host_reassign_taya(uuid, uuid, boolean) from public, anon;
 revoke all on function public.toggle_participant_libre(uuid, uuid, boolean, boolean) from public, anon;
 revoke all on function public.host_remove_participant(uuid, uuid, boolean) from public, anon;
+revoke all on function public.host_add_participant(uuid, text) from public, anon;
+revoke all on function public.host_rename_participant(uuid, uuid, text) from public, anon;
+revoke all on function public.host_remove_unclaimed_participant(uuid, uuid) from public, anon;
 revoke all on function public.submit_member_payment(uuid, uuid, numeric, text, text, text) from public, anon;
 revoke all on function public.log_refund(uuid, uuid, numeric, text, text, text) from public, anon;
 revoke all on function public.replace_items_with_equal_split(uuid, numeric, uuid[]) from public, anon;
@@ -1708,6 +1848,9 @@ grant execute on function public.host_release_seat(uuid, uuid) to authenticated;
 grant execute on function public.host_reassign_taya(uuid, uuid, boolean) to authenticated;
 grant execute on function public.toggle_participant_libre(uuid, uuid, boolean, boolean) to authenticated;
 grant execute on function public.host_remove_participant(uuid, uuid, boolean) to authenticated;
+grant execute on function public.host_add_participant(uuid, text) to authenticated;
+grant execute on function public.host_rename_participant(uuid, uuid, text) to authenticated;
+grant execute on function public.host_remove_unclaimed_participant(uuid, uuid) to authenticated;
 grant execute on function public.submit_member_payment(uuid, uuid, numeric, text, text, text) to authenticated;
 grant execute on function public.log_refund(uuid, uuid, numeric, text, text, text) to authenticated;
 grant execute on function public.replace_items_with_equal_split(uuid, numeric, uuid[]) to authenticated;

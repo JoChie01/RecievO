@@ -3454,6 +3454,14 @@ function openBillsDialog() {
   }
 }
 
+function openGuideDialog() {
+  const dlg = document.getElementById("guideDialog");
+  if (!dlg) return;
+  if (!dlg.open && typeof dlg.showModal === "function") {
+    dlg.showModal();
+  }
+}
+
 /* --- Scoped Add / Manage Squad Modal (Stages 3 & 4) --- */
 
 function resetSquadModalTransientState() {
@@ -5110,11 +5118,11 @@ function getDockConfig(session, calc = null) {
     const ready = canEnterStage(session, "roulette");
     return {
       status: count === 0
-        ? "Blank lobby · add 2+ friends"
+        ? "Step 1 · add 2+ friends to start"
         : count === 1
-          ? "1 member · add 1 more to continue"
+          ? "1 friend added · add 1 more"
           : `${count} in squad · ${payers.length} paying`,
-      actionLabel: "Next \u2192",
+      actionLabel: ready ? "Pick Taya \u2192" : "Add 2+",
       actionEnabled: ready,
       onAction: () => goToStage("roulette")
     };
@@ -5414,7 +5422,24 @@ function renderLobbyStage() {
       `
       : "";
 
+  const lobbySubcopy = state.participants.length === 0
+    ? "Step 1: Add at least 2 friends below, then pick who paid the bill (Taya)."
+    : state.participants.length === 1
+      ? "Step 1: Add 1 more friend below, then pick who paid the bill (Taya)."
+      : "Squad ready. Mark anyone treated as Libre, or continue to pick who paid (Taya).";
+  const needsMoreFriends = state.participants.length < 2;
+
   const titleAndForm = `
+    <div class="lobby-header">
+      <div class="lobby-header-top">
+        <h1 class="stage-heading">Lobby</h1>
+        <button type="button" id="lobbyHowItWorksBtn" class="how-it-works-pill" aria-label="How ReceivO works">
+          <span>How it works</span>
+          <span class="how-it-works-mark" aria-hidden="true">?</span>
+        </button>
+      </div>
+      <p class="stage-subcopy">${lobbySubcopy}</p>
+    </div>
     ${modeBannerHtml}
     <div class="session-title-group">
       <label class="field-label" for="receiptTitleInput">Receipt title</label>
@@ -5432,7 +5457,7 @@ function renderLobbyStage() {
 
     ${canAddInLobby ? `
       <form id="addMemberForm" class="member-form" novalidate>
-        <label class="field-label" for="memberNameInput">Add barkada member</label>
+        <label class="field-label" for="memberNameInput">Add a friend</label>
         <div class="member-input-row">
           <input
             id="memberNameInput"
@@ -5441,11 +5466,11 @@ function renderLobbyStage() {
             autocomplete="off"
             maxlength="28"
             value="${escapeHtml(memberDraft)}"
-            placeholder="Friend's name (e.g. Alex)"
+            placeholder="e.g. Carlo, Mia, JM"
             aria-invalid="${memberFormError ? "true" : "false"}"
             ${memberFormError ? 'aria-describedby="memberFormError"' : ""}
           >
-          <button type="submit" class="btn-primary" ${isLiveWriteBlocked() ? "disabled" : ""}>Add</button>
+          <button type="submit" id="addMemberBtn" class="btn-primary${needsMoreFriends ? " btn-accent" : ""}" ${isLiveWriteBlocked() ? "disabled" : ""}>Add Friend</button>
         </div>
         ${memberFormError ? `<p id="memberFormError" class="field-error" role="alert">${escapeHtml(memberFormError)}</p>` : ""}
       </form>
@@ -5485,8 +5510,8 @@ function renderLobbyStage() {
             <path d="M8.5 9H15.5M8.5 13H13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
         </div>
-        <h2>Fresh thermal roll loaded</h2>
-        <p>Add at least 2 friends above to unlock Taya Roulette and start splitting.</p>
+        <h2>No friends added yet</h2>
+        <p>Type a name above and tap <strong>Add Friend</strong>. Once 2+ friends are in, you&rsquo;ll pick who paid the bill (Taya) and split each dish.</p>
         ${recentHtml}
       </div>
     `;
@@ -7009,6 +7034,14 @@ function renderClaimSettleStage(calc) {
 }
 
 function bindLobbyEvents() {
+  const lobbyHowItWorksBtn = document.getElementById("lobbyHowItWorksBtn");
+  if (lobbyHowItWorksBtn) {
+    lobbyHowItWorksBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      openGuideDialog();
+    });
+  }
+
   const goLiveLobbyBtn = document.getElementById("goLiveLobbyBtn");
   if (goLiveLobbyBtn) {
     goLiveLobbyBtn.addEventListener("click", () => {
@@ -8496,7 +8529,7 @@ function initEventListeners() {
     btn.addEventListener("click", () => closeDialogById(btn.dataset.closeDialog));
   });
 
-  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog", "squadDialog"].forEach((dlgId) => {
+  ["billsDialog", "qrDialog", "copyFallbackDialog", "authDialog", "inviteDialog", "squadDialog", "guideDialog"].forEach((dlgId) => {
     const dlg = document.getElementById(dlgId);
     if (!dlg) return;
     // Light dismiss when clicking backdrop
@@ -8774,7 +8807,7 @@ function initEventListeners() {
       }
       if (btn.id === "howItWorksBtn") {
         closeDialogById("billsDialog");
-        openLandingView();
+        openGuideDialog();
         return;
       }
       if (btn.id === "exportJsonBtn") {
@@ -8996,12 +9029,12 @@ function initEventListeners() {
     inFlightActions.clear();
   });
 
-  // First-Visit Landing Page & Walkthrough Entry
+  // Non-destructive How It Works guide from receipt brand header
   const brandHomeBtn = document.getElementById("brandHomeBtn");
   if (brandHomeBtn) {
     brandHomeBtn.addEventListener("click", () => {
       SoundFX.playClick();
-      openLandingView();
+      openGuideDialog();
     });
   }
 

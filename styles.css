@@ -1022,6 +1022,150 @@ button:disabled {
   gap: 8px;
 }
 
+.member-input-row .btn-primary {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Lobby Stage Header & Non-Destructive How It Works Pill */
+.lobby-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lobby-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.how-it-works-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-paper-elevated);
+  color: var(--ink-primary);
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.how-it-works-pill:hover {
+  background: var(--surface-paper-tint);
+  border-color: rgba(21, 21, 20, 0.34);
+}
+
+.how-it-works-pill:active {
+  transform: scale(0.97);
+}
+
+.how-it-works-pill:focus-visible {
+  outline: 2px solid var(--accent-orange-btn);
+  outline-offset: 2px;
+}
+
+.how-it-works-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(21, 21, 20, 0.1);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+/* Non-Destructive Guide Modal Body */
+.guide-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.guide-step-item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 11px;
+  padding: 11px 0;
+  border-top: 1px dashed var(--rule-dashed);
+  align-items: start;
+}
+
+.guide-step-item:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.guide-step-item:last-child {
+  padding-bottom: 4px;
+}
+
+.guide-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  color: var(--ink-on-dark);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  margin-top: 1px;
+}
+
+.guide-step-copy h3 {
+  margin: 0 0 3px;
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.guide-step-copy p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.46;
+  color: var(--ink-secondary);
+}
+
+.guide-mode-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-paper-tint);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.guide-mode-note strong {
+  color: var(--ink-primary);
+}
+
+.guide-got-it-btn {
+  width: 100%;
+  min-height: 44px;
+}
+
 .text-input {
   flex: 1 1 auto;
   min-width: 0;
@@ -4534,7 +4678,8 @@ button:disabled {
   .settlement-progress-verified,
   .settlement-progress-pending,
   .landing-view *,
-  .brand-lockup-btn {
+  .brand-lockup-btn,
+  .how-it-works-pill {
     transition-duration: 120ms !important;
     transition-property: opacity, color, background-color, border-color !important;
   }
@@ -5103,7 +5248,8 @@ body.is-landing-open .printer-dock-wrap {
   .taya-handoff-banner,
   .webview-banner,
   .live-guard-bar,
-  .guest-upgrade-strip {
+  .guest-upgrade-strip,
+  .how-it-works-pill {
     display: none !important;
   }
 

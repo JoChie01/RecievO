@@ -46,11 +46,14 @@ const sandbox = {
 sandbox.globalThis = sandbox;
 const ctx = vm.createContext(sandbox);
 
-vm.runInContext(`${cfgSrc}\n${supaSrc}\n${mathBlock}\n${lockBlock}\n${errBlock}`, ctx);
+vm.runInContext(
+  `${cfgSrc}\n${supaSrc}\n${mathBlock}\n${lockBlock}\n${errBlock}\nglobalThis.__inFlightActions = inFlightActions;`,
+  ctx
+);
 const {
   calculateShares,
   runLockedAction,
-  inFlightActions,
+  __inFlightActions: inFlightActions,
   formatFriendlyError,
   makeFriendlyError
 } = ctx;

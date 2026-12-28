@@ -278,7 +278,7 @@
           <!-- Thermal Receipt Brand Header -->
           <div id="webviewBannerMount"></div>
           <div class="receipt-brand">
-            <button type="button" id="brandHomeBtn" class="brand-lockup brand-lockup-btn" aria-label="Open ReceivO welcome and guide page" title="Welcome &amp; How to use">
+            <button type="button" id="brandHomeBtn" class="brand-lockup brand-lockup-btn" aria-label="How ReceivO works" title="How ReceivO works">
               <svg class="brand-monogram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" aria-hidden="true">
                 <path class="m-body" fill="#151514" fill-rule="evenodd" d="M 10 14 Q 10 10 14 10 L 35 10 C 46.5 10 54 17.5 54 27 L 27 54 L 14 54 Q 10 54 10 50 Z M 29 18 A 9 9 0 1 0 29 36 A 9 9 0 1 0 29 18 Z" />
                 <path class="m-perf" stroke="#ea4c1f" stroke-width="2.2" stroke-linecap="round" d="M 51.5 32.5 L 47 37 M 44 40 L 39.5 44.5 M 36.5 47.5 L 32 52" />
@@ -499,6 +499,59 @@
         </button>
       </div>
       <div id="squadDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Non-Destructive How It Works Guide Modal -->
+  <dialog id="guideDialog" class="thermal-dialog guide-dialog" closedby="any" aria-labelledby="guideDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="guideDialogTitle" class="dialog-title">How ReceivO Works</h2>
+          <p class="dialog-sub">Four quick steps from table to settled receipt.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="guideDialog" aria-label="Close how it works guide">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <ol class="guide-steps-list">
+          <li class="guide-step-item">
+            <span class="guide-step-num" aria-hidden="true">1</span>
+            <div class="guide-step-copy">
+              <h3>Add Squad</h3>
+              <p>Add at least 2 friends in the Lobby. Mark a birthday celebrant <strong>Libre</strong> so their share splits across the paying squad.</p>
+            </div>
+          </li>
+          <li class="guide-step-item">
+            <span class="guide-step-num" aria-hidden="true">2</span>
+            <div class="guide-step-copy">
+              <h3>Pick Taya</h3>
+              <p>Spin the roulette or tap a name to choose who fronted the bill. Libre friends are automatically exempt.</p>
+            </div>
+          </li>
+          <li class="guide-step-item">
+            <span class="guide-step-num" aria-hidden="true">3</span>
+            <div class="guide-step-copy">
+              <h3>Encode Receipt</h3>
+              <p>Add dishes as <strong>Qty Slots</strong> or <strong>Shared Platters</strong>, plus optional VAT, Service Charge, flat fees, and promo discounts.</p>
+            </div>
+          </li>
+          <li class="guide-step-item">
+            <span class="guide-step-num" aria-hidden="true">4</span>
+            <div class="guide-step-copy">
+              <h3>Claim &amp; Settle</h3>
+              <p>Each friend claims what they ate, scans Taya&apos;s QR at the top, and submits payment. Once settled, <strong>Copy Text</strong>, <strong>Save PNG</strong>, or <strong>Share</strong> unlocks.</p>
+            </div>
+          </li>
+        </ol>
+        <p class="guide-mode-note">
+          <strong>Offline Pass-Around:</strong> 1 phone, switch <em>Viewing as</em>, works offline &middot; <strong>Live Room QR:</strong> Host signs in once; friends scan QR with zero login.
+        </p>
+        <button type="button" id="guideGotItBtn" class="btn-primary btn-accent guide-got-it-btn" data-close-dialog="guideDialog">Got it</button>
+      </div>
     </div>
   </dialog>
 

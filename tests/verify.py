@@ -92,8 +92,13 @@ def check_static_and_security() -> int:
     expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
     expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
     expect('id="squadDialog"' in html and 'id="squadDialogBody"' in html, "index.html missing #squadDialog modal")
+    expect('id="guideDialog"' in html and 'id="guideDialogTitle"' in html and 'id="guideGotItBtn"' in html, "index.html missing #guideDialog modal")
+    expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html, "#guideDialog must support close button and light dismiss")
+    guide_html = html[html.index('id="guideDialog"') : html.index('</dialog>', html.index('id="guideDialog"'))]
+    for step_label in ["Add Squad", "Pick Taya", "Encode Receipt", "Claim &amp; Settle", "Offline Pass-Around", "Live Room QR"]:
+        expect(step_label in guide_html, f"#guideDialog missing walkthrough copy: {step_label}")
     role_bar_html = html[html.index('class="role-utilities"') : html.index('</header>')]
-    expect("openSquadModalBtn" not in role_bar_html, "+ Squad button must live in stage headers, never in top utility bar")
+    expect("openSquadModalBtn" not in role_bar_html and "lobbyHowItWorksBtn" not in role_bar_html and "howItWorks" not in role_bar_html, "+ Squad and How it works buttons must never be added to the top utility bar")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
     expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
 
@@ -147,6 +152,15 @@ def check_static_and_security() -> int:
     expect("billsJoinRoomForm" in app and "inlineTayaHandoffBtn" in app and "payAmountManuallyEdited" in app, "app.js missing v2.7 join-by-code, inline handoff & live pay sync")
     expect("createDemoSession" not in app and "loadDemoBtn" not in app, "app.js must not contain createDemoSession or loadDemoBtn")
     expect('const ONBOARDED_KEY = "receivo_onboarded";' in app and 'id="howItWorksBtn"' in app, "app.js missing receivo_onboarded key or Saved Receipts How it works button")
+    expect('id="lobbyHowItWorksBtn"' in app and 'function openGuideDialog()' in app, "app.js missing Lobby How it works button or openGuideDialog()")
+    expect('Step 1: Add at least 2 friends below, then pick who paid the bill (Taya).' in app, "app.js missing clear empty Lobby Step 1 instruction")
+    expect('placeholder="e.g. Carlo, Mia, JM"' in app, "app.js missing concrete Lobby member placeholder")
+    guide_fn_body = app[app.index("function openGuideDialog()") : app.index("/* --- Scoped Add / Manage Squad Modal")]
+    for forbidden_call in ["ONBOARDED_KEY", "markOnboarded", "splashOverlay", "openLandingView", "render(", "saveSession"]:
+        expect(forbidden_call not in guide_fn_body, f"openGuideDialog() must be non-destructive (found {forbidden_call})")
+    bills_how_idx = app.index('if (btn.id === "howItWorksBtn")')
+    bills_how_snippet = app[bills_how_idx : bills_how_idx + 140]
+    expect("openGuideDialog();" in bills_how_snippet and "openLandingView" not in bills_how_snippet, "Saved Receipts How it works button must open #guideDialog, not #landingView")
     expect('const RELEASE_RESET_KEY = "receivo_release_v";' in app and 'const CURRENT_RELEASE = "2.2";' in app and "runOneTimeReleaseReset();" in app, "app.js missing one-time beta release reset")
     expect("controllerchange" in app and "registration.update()" in app and "isActiveAuthCallbackUrl" in app, "app.js missing guarded SW auto-refresh on controllerchange")
     expect("hasStoredPermanentAuthSession" in supa and "hasStoredPermanentAuthSession" in app, "Missing permanent vs anonymous auth session distinction")
@@ -199,6 +213,11 @@ def check_static_and_security() -> int:
         re.search(r"\.squad-rename-input\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
         ".squad-rename-input must use font-size: 16px to prevent iOS Safari zoom",
     )
+    expect(
+        re.search(r"\.guide-got-it-btn\s*\{[^}]*min-height:\s*44px", css, re.S) is not None,
+        ".guide-got-it-btn must keep 44px+ touch targets",
+    )
+    expect(".how-it-works-pill" in css and ".lobby-header-top" in css, "styles.css missing Lobby header or How it works pill styles")
 
     m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
     m_green = re.search(r"--accent-green-text:\s*(#[0-9a-fA-F]{6})", css)
@@ -248,6 +267,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
     settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
     squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
+    guide_dialog_block = app_src[app_src.index("function openGuideDialog()") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
     onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
     onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
@@ -353,6 +373,7 @@ var SessionStore = {{
   isLive: function(s) {{ return Boolean(s && s.sessionMode === "cloud-room" && s.liveRoomId); }}
 }};
 {squad_guard_block}
+{guide_dialog_block}
 {onboard_keys_block}
 {reset_block}
 {onboard_block}
@@ -758,6 +779,48 @@ test("U17 Latecomer math, refund recalculation, removal guardrails & Host-only s
   authUser = {{ id: "u_guest" }};
   eq(canManageSquad(liveRoom), false, "Live Guest cannot manage squad");
   authUser = null;
+}});
+
+test("U18 openGuideDialog is non-destructive (preserves onboarded, splash, drafts, live state & bypasses)", () => {{
+  var opened = 0;
+  var closed = 0;
+  var mockGuide = {{
+    open: false,
+    showModal: function() {{ this.open = true; opened += 1; }},
+    close: function() {{ this.open = false; closed += 1; }}
+  }};
+  var prevDoc = globalThis.document;
+  globalThis.document = {{
+    getElementById: function(id) {{ return id === "guideDialog" ? mockGuide : null; }}
+  }};
+  try {{
+    localStorage.removeItem("receivo_onboarded");
+    var draft = makeSession({{
+      title: "Friday Samgyup",
+      sessionMode: "cloud-room",
+      liveRoomId: "room-live-1",
+      participants: [{{ id: "p1", name: "Carlo", isLibre: false }}, {{ id: "p2", name: "Mia", isLibre: false }}]
+    }});
+    var beforeSnapshot = JSON.stringify(draft);
+
+    openGuideDialog();
+    eq(opened, 1, "guideDialog opened via showModal");
+    eq(mockGuide.open, true);
+    // Calling again while open is a safe no-op
+    openGuideDialog();
+    eq(opened, 1, "already-open guideDialog does not re-call showModal");
+    // Dismissing leaves onboarded flag & active receipt completely untouched
+    mockGuide.close();
+    eq(closed, 1);
+    eq(localStorage.getItem("receivo_onboarded"), null, "guide never mutates receivo_onboarded");
+    eq(JSON.stringify(draft), beforeSnapshot, "guide never mutates active draft or Live Room metadata");
+
+    // Direct bypass rules remain preserved
+    eq(shouldShowLandingOnBoot("?room=8CK7U2", ""), false, "?room= bypass preserved");
+    eq(shouldShowLandingOnBoot("?app=1", ""), false, "?app=1 bypass preserved");
+  }} finally {{
+    globalThis.document = prevDoc;
+  }}
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===

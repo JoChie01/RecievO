@@ -484,6 +484,24 @@
     </div>
   </dialog>
 
+  <!-- Scoped Add / Manage Squad Modal (Stages 3 & 4 — Host-only in Live Mode) -->
+  <dialog id="squadDialog" class="thermal-dialog" aria-labelledby="squadDialogTitle">
+    <div class="dialog-sheet">
+      <div class="dialog-header">
+        <div>
+          <h2 id="squadDialogTitle" class="dialog-title">Manage Squad</h2>
+          <p class="dialog-sub">Add latecomers, fix typos, or remove unclaimed seats.</p>
+        </div>
+        <button type="button" class="dialog-close-btn" data-close-dialog="squadDialog" aria-label="Close manage squad">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="squadDialogBody" class="dialog-body"></div>
+    </div>
+  </dialog>
+
   <script src="config.js" defer></script>
   <script src="qr-svg.js" defer></script>
   <script src="supabase-client.js" defer></script>

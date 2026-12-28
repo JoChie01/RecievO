@@ -91,6 +91,9 @@ def check_static_and_security() -> int:
     expect('id="landingView"' in html and 'id="landingStartBtn"' in html, "Missing Landing Page elements in index.html")
     expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
     expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
+    expect('id="squadDialog"' in html and 'id="squadDialogBody"' in html, "index.html missing #squadDialog modal")
+    role_bar_html = html[html.index('class="role-utilities"') : html.index('</header>')]
+    expect("openSquadModalBtn" not in role_bar_html, "+ Squad button must live in stage headers, never in top utility bar")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
     expect((ROOT / "privacy.html").exists() and (ROOT / "terms.html").exists(), "Missing legal HTML files")
 
@@ -123,6 +126,9 @@ def check_static_and_security() -> int:
     expect((ROOT / "supabase" / "migration_v2_3.sql").exists(), "Missing supabase/migration_v2_3.sql")
     expect((ROOT / "supabase" / "migration_v2_4.sql").exists(), "Missing supabase/migration_v2_4.sql")
     expect((ROOT / "supabase" / "migration_v2_2_hardening.sql").exists(), "Missing supabase/migration_v2_2_hardening.sql")
+    expect((ROOT / "supabase" / "migration_v2_3_late_participants.sql").exists(), "Missing supabase/migration_v2_3_late_participants.sql")
+    expect("host_add_participant" in schema and "host_rename_participant" in schema and "host_remove_unclaimed_participant" in schema, "schema.sql missing late-participant Host RPCs")
+    expect("getParticipantRemovalGuard" in app and "canManageSquad" in app and "openSquadDialog" in app and "openSquadModalBtn" in app, "app.js missing Manage Squad modal & removal guards")
     expect((ROOT / "tests" / "load-test.mjs").exists(), "Missing tests/load-test.mjs")
     expect("v_current_slots := coalesce(v_current_slots, 0);" in schema, "schema.sql claim_qty_slot missing NULL coalesce guard")
     expect("participants_guard_protected_columns" in schema, "schema.sql missing participants immutability guard trigger")
@@ -189,6 +195,10 @@ def check_static_and_security() -> int:
         re.search(r"\.export-exit-btn\s*\{[^}]*min-height:\s*44px", css, re.S) is not None,
         ".export-exit-btn must keep 44px+ touch targets",
     )
+    expect(
+        re.search(r"\.squad-rename-input\s*\{[^}]*font-size:\s*16px", css, re.S) is not None,
+        ".squad-rename-input must use font-size: 16px to prevent iOS Safari zoom",
+    )
 
     m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
     m_green = re.search(r"--accent-green-text:\s*(#[0-9a-fA-F]{6})", css)
@@ -237,6 +247,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
     settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
+    squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
     onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
     onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
@@ -337,6 +348,11 @@ var tayaRerollUnlocked = false;
 var hostEmergencyEditMode = false;
 {taya_lock_block}
 {settled_check_block}
+var authUser = null;
+var SessionStore = {{
+  isLive: function(s) {{ return Boolean(s && s.sessionMode === "cloud-room" && s.liveRoomId); }}
+}};
+{squad_guard_block}
 {onboard_keys_block}
 {reset_block}
 {onboard_block}
@@ -675,6 +691,73 @@ test("U16 isSessionSettled tracks 100% settled state and reverts immediately whe
   eq(isSessionSettled(settled), true);
   settled.items.push({{ id: "i2", name: "Gyoza", qty: 1, price: 180, splitMode: "qty", claims: [] }});
   eq(isSessionSettled(settled), false, "adding a new item unsets settled state");
+}});
+
+test("U17 Latecomer math, refund recalculation, removal guardrails & Host-only squad gating", () => {{
+  var base = makeSession({{
+    participants: [
+      {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+      {{ id: "p2", name: "Sam", isLibre: false, userId: "u_guest" }}
+    ],
+    items: [{{
+      id: "i1", name: "Crispy Pata", qty: 1, price: 300, splitMode: "shared",
+      claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}]
+    }}],
+    payments: [{{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 150, method: "GCash", status: "verified" }}]
+  }});
+  var before = calculateShares(base);
+  eq(before.sharesById.get("p2").totalOwed, 150);
+  eq(before.allSettled, true);
+
+  // 1. Add latecomer Kai with 0 claims -> existing totals stay untouched
+  var kai = {{ id: "p3", name: "Kai", isLibre: false, userId: null }};
+  base.participants.push(kai);
+  var afterAdd = calculateShares(base);
+  eq(afterAdd.sharesById.get("p1").totalOwed, 150, "Taya unchanged when latecomer has 0 claims");
+  eq(afterAdd.sharesById.get("p2").totalOwed, 150, "Sam unchanged when latecomer has 0 claims");
+  eq(afterAdd.sharesById.get("p3").totalOwed, 0, "Latecomer starts at 0");
+  eq(afterAdd.allSettled, true);
+
+  // 2. Guardrails: unclaimed/unpaid Kai can be removed; Taya & Sam (claimed + paid) cannot
+  eq(getParticipantRemovalGuard(kai, base).canRemove, true);
+  eq(getParticipantRemovalGuard(base.participants[0], base).canRemove, false);
+  eq(getParticipantRemovalGuard(base.participants[0], base).label, "Taya");
+  eq(getParticipantRemovalGuard(base.participants[1], base).canRemove, false);
+  eq(getParticipantRemovalGuard(base.participants[1], base).label, "Has claims");
+
+  // Pending / verified payment without claims still blocks removal with Paid/Pending label
+  var paidOnly = makeSession({{
+    participants: [{{ id: "p1", name: "Alex", isLibre: false }}, {{ id: "p2", name: "Sam", isLibre: false }}, {{ id: "p3", name: "Kai", isLibre: false }}],
+    items: [],
+    payments: [
+      {{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 50, method: "GCash", status: "verified" }},
+      {{ id: "pay2", fromParticipantId: "p3", kind: "payment", amount: 50, method: "GCash", status: "pending" }}
+    ]
+  }});
+  eq(getParticipantRemovalGuard(paidOnly.participants[1], paidOnly).label, "Paid");
+  eq(getParticipantRemovalGuard(paidOnly.participants[2], paidOnly).label, "Pending");
+
+  // 3. Latecomer joins already-paid shared platter -> triggers exact overpayment/refund on Sam
+  base.items[0].claims.push({{ participantId: "p3", slots: 1 }});
+  var afterJoin = calculateShares(base);
+  eq(afterJoin.sharesById.get("p2").totalOwed, 100);
+  eq(afterJoin.sharesById.get("p2").status, "overpaid");
+  eq(afterJoin.sharesById.get("p2").overpaid, 50);
+  eq(afterJoin.tayaRefundOwed, 50);
+  eq(afterJoin.allSettled, false);
+  eq(getParticipantRemovalGuard(kai, base).canRemove, false);
+  eq(getParticipantRemovalGuard(kai, base).label, "Has claims");
+
+  // 4. Live Room Host vs Guest gating & Host seat removal guard
+  var liveRoom = Object.assign({{}}, base, {{ sessionMode: "cloud-room", liveRoomId: "r1", hostUid: "u_host" }});
+  authUser = {{ id: "u_host" }};
+  eq(canManageSquad(liveRoom), true, "Live Host can manage squad");
+  var hostSeat = {{ id: "p_host_seat", name: "HostSeat", isLibre: false, userId: "u_host" }};
+  eq(getParticipantRemovalGuard(hostSeat, liveRoom).canRemove, false, "Host seat cannot be removed in Live mode");
+  eq(getParticipantRemovalGuard(hostSeat, liveRoom).label, "Host");
+  authUser = {{ id: "u_guest" }};
+  eq(canManageSquad(liveRoom), false, "Live Guest cannot manage squad");
+  authUser = null;
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
@@ -1138,7 +1221,7 @@ def main() -> int:
         res = subprocess.run([runtime_bin, str(ROOT / "math.test.mjs")], capture_output=True, text=True)
         if res.returncode != 0:
             raise AssertionError(f"math.test.mjs failed:\n{res.stdout}\n{res.stderr}")
-        print(f"[PASS] math.test.mjs (19/19 scenarios via node)")
+        print(f"[PASS] math.test.mjs (20/20 scenarios via node)")
         res_load = subprocess.run([runtime_bin, str(ROOT / "tests" / "load-test.mjs")], capture_output=True, text=True)
         if res_load.returncode != 0:
             raise AssertionError(f"tests/load-test.mjs failed:\n{res_load.stdout}\n{res_load.stderr}")

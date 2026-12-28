@@ -594,11 +594,35 @@
 
   async function addParticipant(roomId, name) {
     const client = await getClient();
-    const { data, error } = await client
-      .from("participants")
-      .insert({ room_id: roomId, name: String(name || "").trim(), is_libre: false })
-      .select()
-      .single();
+    const { data, error } = await client.rpc("host_add_participant", {
+      p_room_id: roomId,
+      p_name: String(name || "").trim()
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function hostAddParticipant(roomId, name) {
+    return addParticipant(roomId, name);
+  }
+
+  async function hostRenameParticipant(roomId, participantId, newName) {
+    const client = await getClient();
+    const { data, error } = await client.rpc("host_rename_participant", {
+      p_room_id: roomId,
+      p_participant_id: participantId,
+      p_new_name: String(newName || "").trim()
+    });
+    if (error) throw error;
+    return data;
+  }
+
+  async function hostRemoveUnclaimedParticipant(roomId, participantId) {
+    const client = await getClient();
+    const { data, error } = await client.rpc("host_remove_unclaimed_participant", {
+      p_room_id: roomId,
+      p_participant_id: participantId
+    });
     if (error) throw error;
     return data;
   }
@@ -1125,6 +1149,9 @@
     onAuthStateChange,
     updateRoomFields,
     addParticipant,
+    hostAddParticipant,
+    hostRenameParticipant,
+    hostRemoveUnclaimedParticipant,
     toggleParticipantLibre,
     hostRemoveParticipant,
     upsertItem,

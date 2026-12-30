@@ -142,6 +142,39 @@ function syncUrlRoomCode(roomCode) {
   }
 }
 
+function cleanupLegacyRecentKey() {
+  try {
+    localStorage.removeItem(RECENT_KEY);
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+function dedupeAndSortArchive(entries) {
+  if (!Array.isArray(entries)) return [];
+  const sorted = entries
+    .filter((e) => e && typeof e === "object" && e.id)
+    .slice()
+    .sort((a, b) => {
+      const ta = Date.parse(a.savedAt || "") || 0;
+      const tb = Date.parse(b.savedAt || "") || 0;
+      return tb - ta;
+    });
+  const seenIds = new Set();
+  const seenCodes = new Set();
+  const out = [];
+  for (const entry of sorted) {
+    const codeKey = entry.roomCode ? String(entry.roomCode).trim().toUpperCase() : "";
+    if (seenIds.has(entry.id)) continue;
+    if (codeKey && seenCodes.has(codeKey)) continue;
+    seenIds.add(entry.id);
+    if (codeKey) seenCodes.add(codeKey);
+    out.push(entry);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 const localStorageAdapter = {
   kind: "local",
   loadArchive() {
@@ -149,35 +182,32 @@ const localStorageAdapter = {
       const raw = localStorage.getItem(ARCHIVE_KEY) || localStorage.getItem(LEGACY_ARCHIVE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      return dedupeAndSortArchive(parsed);
     } catch {
       return [];
     }
   },
   saveArchive(entries) {
     try {
-      localStorage.setItem(ARCHIVE_KEY, JSON.stringify(entries.slice(0, 20)));
+      const cleaned = dedupeAndSortArchive(entries);
+      localStorage.setItem(ARCHIVE_KEY, JSON.stringify(cleaned));
+      cleanupLegacyRecentKey();
       return true;
     } catch {
       return false;
     }
   },
   loadRecent() {
-    try {
-      const raw = localStorage.getItem(RECENT_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
-    } catch {
-      return [];
-    }
+    return localStorageAdapter.loadArchive().slice(0, 3);
   },
   archiveRecent(session) {
     if (!session || (session.participants.length === 0 && session.items.length === 0)) {
       return false;
     }
     try {
-      const stripped = JSON.parse(JSON.stringify(session));
+      const stripped = typeof stripLiveMetadataForOffline === "function"
+        ? stripLiveMetadataForOffline(session)
+        : JSON.parse(JSON.stringify(session));
       if (Array.isArray(stripped.tayaWallets)) {
         stripped.tayaWallets = stripped.tayaWallets.map((w) => ({ ...w, qrDataUrl: "" }));
       }
@@ -189,11 +219,13 @@ const localStorageAdapter = {
         savedAt: new Date().toISOString(),
         participantCount: stripped.participants.length,
         grandTotal: calc.totals.grandTotal,
+        autoSaved: true,
         session: stripped
       };
-      const existing = localStorageAdapter.loadRecent().filter((e) => e.id !== entry.id);
-      localStorage.setItem(RECENT_KEY, JSON.stringify([entry, ...existing].slice(0, 3)));
-      return true;
+      const existing = localStorageAdapter.loadArchive().filter(
+        (e) => e.id !== entry.id && (!entry.roomCode || e.roomCode !== entry.roomCode)
+      );
+      return localStorageAdapter.saveArchive([entry, ...existing]);
     } catch {
       return false;
     }
@@ -807,6 +839,7 @@ function runOneTimeReleaseReset() {
 }
 
 runOneTimeReleaseReset();
+cleanupLegacyRecentKey();
 
 let state = normalize(loadSession());
 let isMuted = loadMuted();
@@ -3088,7 +3121,9 @@ function archiveCurrentSession(silent = false) {
 
   const calc = calculateShares(state);
   const snapshot = stripLiveMetadataForOffline(state);
-  const archive = loadArchive().filter((entry) => entry.id !== state.id);
+  const archive = loadArchive().filter(
+    (entry) => entry.id !== state.id && (!state.roomCode || entry.roomCode !== state.roomCode)
+  );
   archive.unshift({
     id: state.id,
     savedAt: new Date().toISOString(),
@@ -3096,6 +3131,7 @@ function archiveCurrentSession(silent = false) {
     roomCode: state.roomCode,
     grandTotal: calc.totals.grandTotal,
     participantCount: state.participants.length,
+    autoSaved: Boolean(silent),
     session: snapshot
   });
 
@@ -3257,7 +3293,11 @@ function handleDeleteArchivedBill(archiveId, triggerEl = null) {
   confirmTap(`del-arch-${archiveId}`, "Delete saved receipt from history? Tap again.", () => {
     const next = loadArchive().filter((e) => e.id !== archiveId);
     saveArchive(next);
-    renderBillsDialogBody();
+    const billsDlg = document.getElementById("billsDialog");
+    if (billsDlg && billsDlg.open) {
+      renderBillsDialogBody();
+    }
+    render();
     showToast("Removed receipt from history.");
   }, triggerEl, "Del?");
 }
@@ -3448,6 +3488,9 @@ function openBillsDialog() {
   renderBillsDialogBody();
   if (!dlg.open && typeof dlg.showModal === "function") {
     dlg.showModal();
+    if (typeof dlg.focus === "function") {
+      dlg.focus({ preventScroll: true });
+    }
   }
   if (authUser && window.ReceivoCloud && window.ReceivoCloud.isPermanentUser(authUser)) {
     loadHostPerks().then(() => renderBillsDialogBody()).catch(() => {});
@@ -4278,6 +4321,9 @@ async function openAuthDialog() {
   renderAuthDialogBody();
   if (!dlg.open && typeof dlg.showModal === "function") {
     dlg.showModal();
+    if (typeof dlg.focus === "function") {
+      dlg.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -4391,6 +4437,9 @@ function openInviteDialog() {
   renderInviteDialogBody();
   if (!dlg.open && typeof dlg.showModal === "function") {
     dlg.showModal();
+    if (typeof dlg.focus === "function") {
+      dlg.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -4682,6 +4731,9 @@ function openQrZoomDialog(walletId) {
 
   if (!dlg.open && typeof dlg.showModal === "function") {
     dlg.showModal();
+    if (typeof dlg.focus === "function") {
+      dlg.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -5546,7 +5598,10 @@ function renderLobbyStage() {
                   <span class="recent-receipt-title">${escapeHtml(entry.title || "Barkada Receipt")}</span>
                   <span class="recent-receipt-sub">#${escapeHtml(entry.roomCode || "RCV")} &middot; ${entry.participantCount || 0} pax &middot; ${formatPeso(entry.grandTotal || 0)}</span>
                 </div>
-                <button type="button" class="btn-ghost btn-micro" data-recent-id="${escapeHtml(entry.id)}">Restore</button>
+                <div class="recent-receipt-actions">
+                  <button type="button" class="btn-ghost btn-micro" data-recent-id="${escapeHtml(entry.id)}">Restore</button>
+                  <button type="button" class="btn-ghost btn-micro btn-danger-ghost recent-receipt-del" data-recent-delete-id="${escapeHtml(entry.id)}" aria-label="Delete saved receipt">&times;</button>
+                </div>
               </li>
             `).join("")}
           </ul>
@@ -7183,6 +7238,12 @@ function bindLobbyEvents() {
   const recentListEl = document.getElementById("recentReceiptsList");
   if (recentListEl) {
     recentListEl.addEventListener("click", (event) => {
+      const delBtn = event.target.closest("button[data-recent-delete-id]");
+      if (delBtn) {
+        SoundFX.playClick();
+        handleDeleteArchivedBill(delBtn.dataset.recentDeleteId, delBtn);
+        return;
+      }
       const btn = event.target.closest("button[data-recent-id]");
       if (!btn) return;
       const entry = SessionStore.loadRecent().find((e) => e.id === btn.dataset.recentId);
@@ -9243,7 +9304,7 @@ function hasExistingLocalReceiptData() {
       const raw = localStorage.getItem(key);
       if (raw && raw.trim().length > 0) return true;
     }
-    const listKeys = [ARCHIVE_KEY, LEGACY_ARCHIVE_KEY, RECENT_KEY];
+    const listKeys = [ARCHIVE_KEY, LEGACY_ARCHIVE_KEY];
     for (const key of listKeys) {
       const raw = localStorage.getItem(key);
       if (!raw || !raw.trim()) continue;

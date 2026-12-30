@@ -335,7 +335,7 @@
     </div>
   </div>
 
-  <!-- Layer 2 (In Front of Paper): Serrated Shredder Blade + Pinned RCV-85S Dock -->
+  <!-- Layer 2 (In Front of Paper): Serrated Shredder Blade + Pinned Receipt Dock -->
   <footer class="printer-dock-wrap">
     <div class="printer-dock" id="printerDock">
       <div class="printer-tearer-bar" id="printerTearerBar" aria-hidden="true">
@@ -345,11 +345,10 @@
       <div class="dock-inner">
       <div class="dock-top">
         <div class="dock-status-group">
-          <span class="dock-model" aria-hidden="true">RCV-85S</span>
-          <p class="dock-status" id="dockStatus" aria-live="polite">Add 2+ friends to start</p>
+          <p class="dock-status" id="dockStatus" aria-live="polite">Step 1 &middot; Add 2+ friends</p>
         </div>
         <button type="button" id="dockActionBtn" class="dock-action-btn" disabled>
-          <span class="dock-action-label" id="dockActionLabel">Next &rarr;</span>
+          <span class="dock-action-label" id="dockActionLabel">Add 2+</span>
         </button>
       </div>
 
@@ -526,27 +525,20 @@
         <div id="guideStageWrap" class="guide-stage-wrap">
           <!-- Tab 1: Modes (Use As-Is Offline vs. Go Live) -->
           <section role="tabpanel" id="guidePanel-0" class="guide-panel" data-guide-panel="0" aria-labelledby="guideTab-0">
-            <div class="guide-preview-frame" aria-hidden="true">
-              <div class="guide-modes-compare">
-                <div class="guide-compare-card is-offline">
-                  <div class="guide-compare-top">
-                    <span class="guide-compare-title">Use As-Is</span>
-                    <span class="guide-badge is-libre">NO LOGIN</span>
-                  </div>
-                  <span class="guide-compare-sub">Offline &middot; Default</span>
-                  <span class="guide-compare-desc">Start in Lobby on 1 phone. Switch <em>Viewing as</em> per friend.</span>
-                </div>
-                <div class="guide-compare-card is-live">
-                  <div class="guide-compare-top">
-                    <span class="guide-compare-title"><span class="guide-live-dot"></span>Go Live</span>
-                    <span class="guide-badge is-live-dark">MULTI-PHONE</span>
-                  </div>
-                  <span class="guide-compare-sub">Live Room</span>
-                  <span class="guide-compare-desc">Host signs in once. Friends scan 1 QR &mdash; zero login.</span>
-                </div>
+            <div class="guide-modes-compare" aria-hidden="true">
+              <div class="guide-compare-card is-offline">
+                <span class="guide-badge is-libre">NO LOGIN</span>
+                <span class="guide-compare-title">Use As-Is</span>
+                <span class="guide-compare-sub">Offline &middot; Default</span>
+                <span class="guide-compare-desc">Start in Lobby right away on 1 phone. Switch <em>Viewing as</em> per friend.</span>
+              </div>
+              <div class="guide-compare-card is-live">
+                <span class="guide-badge is-live-dark">MULTI-PHONE</span>
+                <span class="guide-compare-title"><span class="guide-live-dot"></span>Go Live</span>
+                <span class="guide-compare-sub">Live Room &middot; Optional</span>
+                <span class="guide-compare-desc">Host signs in once. Friends scan 1 QR &mdash; zero login on their own phones.</span>
               </div>
             </div>
-            <p class="guide-explanation">Start offline right away &mdash; tap <strong>Go Live</strong> only if everyone wants to use their own phone.</p>
           </section>
 
           <!-- Tab 2: Squad (How to Add Friends + Libre) -->
@@ -671,11 +663,8 @@
         </div>
 
         <div class="guide-footer">
-          <button type="button" id="guideBackBtn" class="btn-ghost guide-nav-btn" disabled>&larr; Back</button>
-          <div class="guide-footer-mid">
-            <span id="guideStepProgress" class="guide-step-progress" aria-live="polite">1 / 5</span>
-            <button type="button" id="guideSkipBtn" class="guide-skip-btn" data-close-dialog="guideDialog">Skip</button>
-          </div>
+          <button type="button" id="guideBackBtn" class="btn-ghost guide-nav-btn is-hidden-step" disabled aria-hidden="true">&larr; Back</button>
+          <span id="guideStepProgress" class="guide-step-progress" aria-live="polite">1 / 5</span>
           <button type="button" id="guideNextBtn" class="btn-primary btn-accent guide-nav-btn">Next &rarr;</button>
         </div>
       </div>

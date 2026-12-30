@@ -3479,12 +3479,15 @@ function setGuideStep(nextIndex, options = {}) {
 
   const backBtn = document.getElementById("guideBackBtn");
   const nextBtn = document.getElementById("guideNextBtn");
-  const skipBtn = document.getElementById("guideSkipBtn");
   const progressEl = document.getElementById("guideStepProgress");
 
-  if (backBtn) backBtn.disabled = clamped === 0;
+  if (backBtn) {
+    const isFirst = clamped === 0;
+    backBtn.disabled = isFirst;
+    backBtn.setAttribute("aria-hidden", isFirst ? "true" : "false");
+    if (backBtn.classList) backBtn.classList.toggle("is-hidden-step", isFirst);
+  }
   if (progressEl) progressEl.textContent = `${clamped + 1} / ${GUIDE_STEP_COUNT}`;
-  if (skipBtn) skipBtn.hidden = clamped === GUIDE_STEP_COUNT - 1;
   if (nextBtn) {
     nextBtn.textContent = clamped === GUIDE_STEP_COUNT - 1 ? "Got it" : "Next \u2192";
   }
@@ -5164,9 +5167,9 @@ function getDockConfig(session, calc = null) {
     const ready = canEnterStage(session, "roulette");
     return {
       status: count === 0
-        ? "Step 1 · add 2+ friends to start"
+        ? "Step 1 · Add 2+ friends"
         : count === 1
-          ? "1 friend added · add 1 more"
+          ? "Step 1 · Add 1 more friend"
           : `${count} in squad · ${payers.length} paying`,
       actionLabel: ready ? "Pick Taya \u2192" : "Add 2+",
       actionEnabled: ready,
@@ -5320,9 +5323,14 @@ function renderRoleBar(calc = null) {
 
   const live = isLiveMode();
   const isSettledOffline = !live && !pendingJoinLookup && isSessionSettled(state, calc);
-  if (roleBar) roleBar.classList.toggle("is-settled-offline", isSettledOffline);
-  if (roleLabel) roleLabel.hidden = live;
-  if (selectWrap) selectWrap.hidden = live;
+  const hideViewerSelector = live || state.currentStep === "lobby" || state.participants.length === 0;
+  if (roleBar) {
+    roleBar.classList.toggle("is-settled-offline", isSettledOffline);
+    roleBar.classList.toggle("is-viewer-hidden", !live && hideViewerSelector);
+  }
+  if (led) led.hidden = !live && hideViewerSelector;
+  if (roleLabel) roleLabel.hidden = hideViewerSelector;
+  if (selectWrap) selectWrap.hidden = hideViewerSelector;
   if (liveSeatBadge) {
     liveSeatBadge.hidden = !live;
     if (live) {
@@ -5456,17 +5464,11 @@ function renderLobbyStage() {
         </div>
       </div>
     `
-    : SessionStore.isCloudConfigured()
-      ? `
-        <div class="go-live-banner">
-          <div class="go-live-banner-text">
-            <span class="go-live-banner-title">Everyone on their own phone?</span>
-            <span class="go-live-banner-sub">Host signs in &middot; friends scan QR, no login.</span>
-          </div>
-          <button type="button" id="goLiveLobbyBtn" class="btn-primary btn-accent btn-micro">Go Live</button>
-        </div>
-      `
-      : "";
+    : "";
+
+  const quietLiveHintHtml = (!live && SessionStore.isCloudConfigured())
+    ? `<p class="lobby-live-hint">Everyone on their own phone? <button type="button" id="goLiveLobbyBtn" class="lobby-live-link">Go Live &rarr;</button></p>`
+    : "";
 
   const lobbySubcopy = state.participants.length === 0
     ? "Add 2+ friends, then tap who paid (Taya)."
@@ -5554,17 +5556,12 @@ function renderLobbyStage() {
 
     return `
       ${titleAndForm}
-      <div class="empty-slip">
-        <div class="empty-slip-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <path d="M5 4H19V20L16.2 18.2L13.4 20L10.6 18.2L7.8 20L5 18.2V4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
-            <path d="M8.5 9H15.5M8.5 13H13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-          </svg>
-        </div>
+      <div class="empty-slip is-compact">
         <h2>No friends added yet</h2>
         <p>Type a name above and tap <strong>+ Add</strong>.</p>
         ${recentHtml}
       </div>
+      ${quietLiveHintHtml}
     `;
   }
 
@@ -5632,6 +5629,7 @@ function renderLobbyStage() {
     ${titleAndForm}
     <div class="squad-meta-row">${metaSummary}</div>
     <ul class="roster-list" id="lobbyRoster">${rows}</ul>
+    ${quietLiveHintHtml}
   `;
 }
 

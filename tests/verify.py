@@ -96,9 +96,11 @@ def check_static_and_security() -> int:
     expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html and 'aria-label="Close guide"' in html, "#guideDialog must support close button (aria-label='Close guide') and light dismiss")
     guide_html = html[html.index('id="guideDialog"') : html.index('</dialog>', html.index('id="guideDialog"'))]
     expect('role="tablist"' in guide_html and guide_html.count('role="tab"') == 5 and guide_html.count('role="tabpanel"') == 5, "#guideDialog must have WAI-ARIA tablist with 5 tabs and 5 tabpanels")
+    expect("How ReceivO Works" in guide_html and "How Receiv0 Works" not in html, "#guideDialog title must read 'How ReceivO Works' (capital O)")
+    expect("dock-model" not in html and "RCV-85S" not in html, "Conflicting RCV-85S printer badge must be removed from sticky bottom bar")
     for req_token in [
         ">Modes</button>", ">Squad</button>", ">Taya</button>", ">Receipt</button>", ">Settle</button>",
-        "guideBackBtn", "guideStepProgress", "guideSkipBtn", "guideNextBtn",
+        "guideBackBtn", "guideStepProgress", "guideNextBtn",
         "Use As-Is", "NO LOGIN", "Go Live", "MULTI-PHONE",
         "guide-mini-input", "+ Add",
         "JM", "Carlo", "Mia", "Libre", "TAYA", "Exempt (Libre)",
@@ -108,6 +110,9 @@ def check_static_and_security() -> int:
         "Scan QR", "Copy Text", "Save PNG", "Share", "1 / 5",
     ]:
         expect(req_token in guide_html, f"#guideDialog missing visual walkthrough token: {req_token}")
+    expect("guideSkipBtn" not in guide_html, "Redundant Skip button must be removed from #guideDialog footer")
+    modes_section = guide_html[guide_html.index('id="guidePanel-0"') : guide_html.index('id="guidePanel-1"')]
+    expect("guide-preview-frame" not in modes_section, "Modes tab must not wrap the two comparison cards in a nested dashed frame")
     for preview_part in guide_html.split('class="guide-preview-frame"')[1:]:
         frame_html = preview_part.split("guide-explanation", 1)[0]
         expect("<button" not in frame_html, "Mini-UI preview frames must not contain focusable fake <button> elements")
@@ -240,10 +245,14 @@ def check_static_and_security() -> int:
         and "font-variant-numeric: tabular-nums" in css,
         ".squad-trigger-btn must keep 42px touch target and tabular-nums",
     )
+    expect('Everyone on their own phone? <button type="button" id="goLiveLobbyBtn" class="lobby-live-link">' in app, "Lobby Go Live cue must be a quiet muted link below squad list, not an orange banner button")
+    expect("Everyone on their own phone?</span>" not in app, "Redundant orange Go Live banner must be removed from Lobby top")
+    expect("is-viewer-hidden" in app and "is-viewer-hidden" in css, "Top role bar must hide Viewing as when in Lobby / no squad")
     expect(
-        ".guide-dialog:focus {" in css and ".dialog-close-btn:focus:not(:focus-visible)" in css and ".guide-panel {" in css,
-        "styles.css missing guide modal focus-visible polish or panel rules",
+        ".guide-dialog:focus {" in css and ".dialog-close-btn:focus:not(:focus-visible)" in css and ".guide-tab:focus:not(:focus-visible)" in css and ".how-it-works-pill:focus:not(:focus-visible)" in css,
+        "styles.css missing :focus-visible guards on dialog close, guide tabs, and How it works pill",
     )
+    expect(".dock-model" not in css, "Removed .dock-model styles must be cleaned from styles.css")
     expect(".how-it-works-pill" in css and ".stage-header-row" in css and ".stage-eyebrow-dot" in css and ".subcopy-anchor" in css, "styles.css missing two-row header, eyebrow, or How it works pill styles")
 
     # WCAG AA contrast checks for muted helper text & guide visual preview elements
@@ -256,8 +265,9 @@ def check_static_and_security() -> int:
         ("guide exempt badge", "#4c4942", "#e7e2d7"),
         ("guide exempt name", "#57534a", "#f3f0e9"),
         ("guide dark settled pill", "#34d389", "#1c1b19"),
-        ("guide live dark badge", "#ffb8a0", "#432016"),
-        ("guide live dark desc", "#e4dfd4", "#1c1b19"),
+        ("guide live dark badge", "#ffc7b3", "#3d1c11"),
+        ("guide live dark sub", "#c5bfb4", "#131210"),
+        ("guide live dark desc", "#ece8de", "#131210"),
         ("guide mini add btn", "#ffffff", "#c83d13"),
         ("guide inactive tab", "#4c4942", "#f0ede5"),
         ("guide active tab", "#f8f6f1", "#151514"),
@@ -854,9 +864,13 @@ test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly th
     elems["guideTab-" + i] = makeMockEl("guideTab-" + i);
     elems["guidePanel-" + i] = makeMockEl("guidePanel-" + i);
   }}
-  ["guideBackBtn", "guideNextBtn", "guideSkipBtn", "guideStepProgress"].forEach(function(id) {{
+  ["guideBackBtn", "guideNextBtn", "guideStepProgress"].forEach(function(id) {{
     elems[id] = makeMockEl(id);
   }});
+  elems.guideBackBtn.classList = {{
+    classes: {{}},
+    toggle: function(name, force) {{ if (force) this.classes[name] = true; else delete this.classes[name]; }}
+  }};
   var mockGuide = {{
     open: false,
     showModal: function() {{ this.open = true; opened += 1; }},
@@ -883,8 +897,9 @@ test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly th
     eq(opened, 1, "guideDialog opened via showModal");
     eq(dlgFocused, 1, "dialog container focused so close button avoids stuck focus ring");
     eq(elems.guideBackBtn.disabled, true, "Back disabled on tab 1 (Modes)");
+    eq(elems.guideBackBtn.attrs["aria-hidden"], "true", "Back hidden on tab 1 for centered progress");
+    eq(Boolean(elems.guideBackBtn.classList.classes["is-hidden-step"]), true);
     eq(elems.guideStepProgress.textContent, "1 / 5");
-    eq(elems.guideSkipBtn.hidden, false, "Skip visible on tab 1");
     eq(elems.guideNextBtn.textContent, "Next \u2192");
     eq(elems["guidePanel-0"].hidden, false);
     eq(elems["guidePanel-1"].hidden, true);
@@ -894,8 +909,9 @@ test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly th
     setGuideStep(4, {{ focusTab: true }});
     eq(elems["guideTab-4"].focused, 1, "keyboard tab switch moves focus");
     eq(elems.guideBackBtn.disabled, false);
+    eq(elems.guideBackBtn.attrs["aria-hidden"], "false");
+    eq(Boolean(elems.guideBackBtn.classList.classes["is-hidden-step"]), false);
     eq(elems.guideStepProgress.textContent, "5 / 5");
-    eq(elems.guideSkipBtn.hidden, true, "Skip hidden on final tab");
     eq(elems.guideNextBtn.textContent, "Got it", "Next becomes Got it on tab 5");
     eq(elems["guidePanel-4"].hidden, false);
     eq(elems["guidePanel-0"].hidden, true);

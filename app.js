@@ -4592,8 +4592,9 @@ function renderClaimSeatStage() {
   return `
     <div class="claim-seat-card">
       <div class="claim-seat-header">
+        <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>LIVE ROOM</span>
         <h1 class="stage-heading">Claim Your Seat</h1>
-        <p class="stage-subcopy">Joining <strong>${escapeHtml(info.title || "Barkada Receipt")}</strong> (#RCV-${escapeHtml(info.roomCode)}). Zero login needed.</p>
+        <p class="stage-subcopy">Joining <strong class="subcopy-anchor">${escapeHtml(info.title || "Barkada Receipt")}</strong> &middot; no login needed.</p>
       </div>
 
       ${pendingJoinLoading ? `
@@ -5460,7 +5461,7 @@ function renderLobbyStage() {
         <div class="go-live-banner">
           <div class="go-live-banner-text">
             <span class="go-live-banner-title">Everyone on their own phone?</span>
-            <span class="go-live-banner-sub">Host signs in once &middot; friends scan QR with zero login.</span>
+            <span class="go-live-banner-sub">Host signs in &middot; friends scan QR, no login.</span>
           </div>
           <button type="button" id="goLiveLobbyBtn" class="btn-primary btn-accent btn-micro">Go Live</button>
         </div>
@@ -5468,23 +5469,28 @@ function renderLobbyStage() {
       : "";
 
   const lobbySubcopy = state.participants.length === 0
-    ? "Step 1: Add at least 2 friends below, then pick who paid the bill (Taya)."
+    ? "Add 2+ friends, then tap who paid (Taya)."
     : state.participants.length === 1
-      ? "Step 1: Add 1 more friend below, then pick who paid the bill (Taya)."
-      : "Squad ready. Mark anyone treated as Libre, or continue to pick who paid (Taya).";
+      ? "Add 1 more friend to pick who paid (Taya)."
+      : "Squad ready. Tag Libre or pick who paid (Taya).";
   const needsMoreFriends = state.participants.length < 2;
 
   const titleAndForm = `
-    <div class="lobby-header">
-      <div class="lobby-header-top">
-        <h1 class="stage-heading">Lobby</h1>
-        <button type="button" id="lobbyHowItWorksBtn" class="how-it-works-pill" aria-label="How ReceivO works">
-          <span>How it works</span>
-          <span class="how-it-works-mark" aria-hidden="true">?</span>
-        </button>
+    <header class="stage-header">
+      <div class="stage-header-row">
+        <div class="stage-title-stack">
+          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>01 &middot; SQUAD</span>
+          <h1 class="stage-heading">Lobby</h1>
+        </div>
+        <div class="stage-header-actions">
+          <button type="button" id="lobbyHowItWorksBtn" class="how-it-works-pill" aria-label="How ReceivO works">
+            <span>How it works</span>
+            <span class="how-it-works-mark" aria-hidden="true">?</span>
+          </button>
+        </div>
       </div>
       <p class="stage-subcopy">${lobbySubcopy}</p>
-    </div>
+    </header>
     ${modeBannerHtml}
     <div class="session-title-group">
       <label class="field-label" for="receiptTitleInput">Receipt title</label>
@@ -5556,7 +5562,7 @@ function renderLobbyStage() {
           </svg>
         </div>
         <h2>No friends added yet</h2>
-        <p>Type a name above and tap <strong>Add Friend</strong>. Once 2+ friends are in, you&rsquo;ll pick who paid the bill (Taya) and split each dish.</p>
+        <p>Type a name above and tap <strong>Add Friend</strong>.</p>
         ${recentHtml}
       </div>
     `;
@@ -5648,10 +5654,15 @@ function renderRouletteStage() {
   if (payers.length === 1) {
     const sole = payers[0];
     return `
-      <div>
-        <h1 class="stage-heading">Taya Assigned</h1>
-        <p class="stage-subcopy">Only one paying member in the squad — no spin needed.</p>
-      </div>
+      <header class="stage-header">
+        <div class="stage-header-row">
+          <div class="stage-title-stack">
+            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+            <h1 class="stage-heading">Taya Assigned</h1>
+          </div>
+        </div>
+        <p class="stage-subcopy">Only 1 payer &mdash; auto-assigned as Taya.</p>
+      </header>
 
       <div class="roulette-drum">
         <div class="drum-window is-crowned" id="drumWindow">
@@ -5735,10 +5746,15 @@ function renderRouletteStage() {
     : "";
 
   return `
-    <div>
-      <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
-      <p class="stage-subcopy">${isBillSettled ? "This bill is already settled, so Taya is finalized." : tayaBlocked ? "Locked so nobody accidentally re-spins while settling. Need to switch? Tap Unlock Reroll below." : canOperateRoulette ? "Spin the drum to decide who fronts the bill, or tap a name to assign directly." : "Waiting for the Host or Taya to spin the drum — results sync live."}</p>
-    </div>
+    <header class="stage-header">
+      <div class="stage-header-row">
+        <div class="stage-title-stack">
+          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+          <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
+        </div>
+      </div>
+      <p class="stage-subcopy">${isBillSettled ? "Bill settled &mdash; Taya is finalized." : tayaBlocked ? "Locked while settling. Tap Unlock Reroll to switch." : canOperateRoulette ? "Spin or tap who fronted the bill." : "Waiting for Host or Taya to spin."}</p>
+    </header>
 
     ${lockBannerHtml}
 
@@ -5814,7 +5830,7 @@ function renderTayaEntryStage() {
           </svg>
         </div>
         <h2>No items encoded yet</h2>
-        <p>${canEdit ? "Add dishes as Qty Slots or Shared Platters above to unlock Claim & Settle." : `Waiting for ${escapeHtml(tayaName)} to add items to the receipt.`}</p>
+        <p>${canEdit ? "Add dishes above to unlock Claim &amp; Settle." : `Waiting for ${escapeHtml(tayaName)} to add items.`}</p>
       </div>
     `
     : `
@@ -5864,13 +5880,16 @@ function renderTayaEntryStage() {
       : `Waiting for <strong>${escapeHtml(tayaName)}</strong> to finish encoding... Switch <strong>Viewing as</strong> above if you are ${escapeHtml(tayaName)}.`;
 
     return `
-      <div class="stage-header-bar">
-        <div>
-          <h1 class="stage-heading">Receipt Preview</h1>
-          <p class="stage-subcopy">Only the Taya can add or edit items and charges.</p>
+      <header class="stage-header">
+        <div class="stage-header-row">
+          <div class="stage-title-stack">
+            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+            <h1 class="stage-heading">Receipt Preview</h1>
+          </div>
+          ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
         </div>
-        ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
-      </div>
+        <p class="stage-subcopy">Only Taya can edit items and charges.</p>
+      </header>
 
       ${handoffBannerHtml}
 
@@ -5897,19 +5916,22 @@ function renderTayaEntryStage() {
   const isPercentDiscount = state.discountType === "percent";
 
   const slotHintText = isSharedDraft
-    ? "Divided equally among everyone who taps Join Split."
+    ? "Split equally among everyone who joins."
     : Number(itemDraft.price) > 0
-      ? `${Math.max(1, Math.floor(Number(itemDraft.qty) || 1))} slot${Math.max(1, Math.floor(Number(itemDraft.qty) || 1)) === 1 ? "" : "s"} \u00B7 ${formatPeso(Number(itemDraft.price) / Math.max(1, Math.floor(Number(itemDraft.qty) || 1)))} per slot`
-      : "Enter the total line price for all slots combined.";
+      ? `${Math.max(1, Math.floor(Number(itemDraft.qty) || 1))} slot${Math.max(1, Math.floor(Number(itemDraft.qty) || 1)) === 1 ? "" : "s"} \u00B7 ${formatPeso(Number(itemDraft.price) / Math.max(1, Math.floor(Number(itemDraft.qty) || 1)))} / slot`
+      : "Total line price for all slots.";
 
   return `
-    <div class="stage-header-bar">
-      <div>
-        <h1 class="stage-heading">Encode Receipt</h1>
-        <p class="stage-subcopy">Add each dish from the bill, then set optional VAT, service charge, or promo.</p>
+    <header class="stage-header">
+      <div class="stage-header-row">
+        <div class="stage-title-stack">
+          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+          <h1 class="stage-heading">Encode Receipt</h1>
+        </div>
+        ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
       </div>
-      ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
-    </div>
+      <p class="stage-subcopy">Add dishes, then optional fees or promos.</p>
+    </header>
 
     ${handoffBannerHtml}
 
@@ -6026,7 +6048,7 @@ function renderTayaEntryStage() {
             >
             <span class="input-unit input-unit-suffix" aria-hidden="true">%</span>
           </div>
-          <p class="field-hint">Leave at 0% if menu prices already include VAT.</p>
+          <p class="field-hint">0% if menu is VAT-inclusive.</p>
         </div>
 
         <div class="field-group">
@@ -6048,7 +6070,7 @@ function renderTayaEntryStage() {
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="flatFeeInput">Flat Fee (Optional &middot; Delivery / Fixed Tip)</label>
+        <label class="field-label" for="flatFeeInput">Flat Fee (Delivery / Tip)</label>
         <div class="input-with-unit has-prefix">
           <span class="input-unit input-unit-prefix" aria-hidden="true">\u20B1</span>
           <input
@@ -6062,11 +6084,11 @@ function renderTayaEntryStage() {
             placeholder="0.00"
           >
         </div>
-        <p class="field-hint">Divided equally across paying members only.</p>
+        <p class="field-hint">Split among paying members only.</p>
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="discountValueInput">Promo / Discount (applied on subtotal)</label>
+        <label class="field-label" for="discountValueInput">Promo / Discount</label>
         <div class="promo-row">
           <div class="input-with-unit ${isPercentDiscount ? "has-suffix" : "has-prefix"}">
             ${!isPercentDiscount ? `<span class="input-unit input-unit-prefix" aria-hidden="true">\u20B1</span>` : ""}
@@ -6108,7 +6130,7 @@ function renderTayaEntryStage() {
     </div>
 
     <form id="quickEqualForm" class="quick-split-card" novalidate>
-      <label class="field-label" for="quickEqualInput">Quick Equal Split (entire bill total)</label>
+      <label class="field-label" for="quickEqualInput">Quick Equal Split</label>
       <div class="quick-split-row">
         <div class="input-with-unit has-prefix">
           <span class="input-unit input-unit-prefix" aria-hidden="true">\u20B1</span>
@@ -6978,10 +7000,10 @@ function renderClaimSettleStage(calc) {
 
   const stageHeadingText = isBillDone ? "Receipt Settled" : "Claim &amp; Settle";
   const stageSubcopyHtml = isBillDone
-    ? "Everyone&apos;s paid up. Share the summary or start a new bill."
+    ? "Everyone&apos;s paid up. Share or start a new bill."
     : live
-      ? `Locked to <strong>${escapeHtml(viewerName)}</strong>&apos;s seat &middot; live sync active.`
-      : `Tap what <strong>${escapeHtml(viewerName)}</strong> ate. Switch <strong>Viewing as</strong> above for each friend.`;
+      ? `Locked to <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> &middot; live sync on.`
+      : `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate &mdash; switch friends above.`;
 
   const showManageSquad = canManageSquad();
   const headerActionsHtml = (showManageSquad || canEditBill)
@@ -6994,13 +7016,16 @@ function renderClaimSettleStage(calc) {
     : "";
 
   return `
-    <div class="stage-header-bar">
-      <div>
-        <h1 class="stage-heading">${stageHeadingText}</h1>
-        <p class="stage-subcopy">${stageSubcopyHtml}</p>
+    <header class="stage-header">
+      <div class="stage-header-row">
+        <div class="stage-title-stack">
+          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>04 &middot; SETTLE</span>
+          <h1 class="stage-heading">${stageHeadingText}</h1>
+        </div>
+        ${headerActionsHtml}
       </div>
-      ${headerActionsHtml}
-    </div>
+      <p class="stage-subcopy">${stageSubcopyHtml}</p>
+    </header>
 
     ${renderPendingTayaHandoffBannerHtml()}
 
@@ -7008,7 +7033,7 @@ function renderClaimSettleStage(calc) {
 
     ${receiptReadyTopHtml}
 
-    <p class="rounding-note">Rounded up to \u20B10.01 so Taya isn&apos;t short.</p>
+    <p class="rounding-note">Rounded up \u20B10.01 so Taya isn&apos;t short.</p>
 
     ${renderWalletsSection()}
 
@@ -7077,7 +7102,7 @@ function renderClaimSettleStage(calc) {
       </div>
     ` : `
       <div class="export-locked-box" role="status">
-        <p class="export-locked-note">Copy Text &amp; Save PNG unlock automatically once all items and payments are settled.</p>
+        <p class="export-locked-note">Copy &amp; PNG unlock once everyone settles.</p>
         <div class="export-actions-grid">
           <button type="button" id="copySummaryBtn" class="btn-ghost export-summary-btn" disabled>Copy Text</button>
           <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" disabled>Save PNG</button>

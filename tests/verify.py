@@ -168,7 +168,12 @@ def check_static_and_security() -> int:
     expect('function renderEditSquadButtonHtml(' in app and 'Edit Squad (' in app and 'Squad (' in app and 'Edit or add squad participants (' in app, "app.js missing count-aware Edit Squad / Squad button helper")
     expect('titleEl.textContent = `Edit Squad (${state.participants.length})`;' in app and '+ Add latecomer' in app, "app.js #squadDialog must display Edit Squad (N) title and + Add latecomer input")
     expect("+ Squad</button>" not in app, "Ambiguous '+ Squad' button label must be replaced")
-    expect('Step 1: Add at least 2 friends below, then pick who paid the bill (Taya).' in app, "app.js missing clear empty Lobby Step 1 instruction")
+    expect('Add 2+ friends, then tap who paid (Taya).' in app, "app.js missing concise Lobby subtitle")
+    expect('Add dishes, then optional fees or promos.' in app, "app.js missing concise Encode Receipt subtitle")
+    expect('switch friends above.' in app and 'Everyone&apos;s paid up. Share or start a new bill.' in app, "app.js missing concise Claim & Settle subtitles")
+    for eyebrow in ["01 &middot; SQUAD", "02 &middot; TAYA", "03 &middot; ENCODE", "04 &middot; SETTLE"]:
+        expect(eyebrow in app, f"app.js missing step eyebrow: {eyebrow}")
+    expect("stage-header-bar" not in app and "lobby-header-top" not in app, "Old pinched single-row header classes must be replaced by two-row .stage-header")
     expect('placeholder="e.g. Carlo, Mia, JM"' in app, "app.js missing concrete Lobby member placeholder")
     guide_fn_body = app[app.index("const GUIDE_STEP_COUNT =") : app.index("/* --- Scoped Add / Manage Squad Modal")]
     for forbidden_call in ["ONBOARDED_KEY", "markOnboarded", "splashOverlay", "openLandingView", "render(", "saveSession"]:
@@ -237,10 +242,13 @@ def check_static_and_security() -> int:
         ".guide-dialog:focus {" in css and ".dialog-close-btn:focus:not(:focus-visible)" in css and ".guide-panel {" in css,
         "styles.css missing guide modal focus-visible polish or panel rules",
     )
-    expect(".how-it-works-pill" in css and ".lobby-header-top" in css, "styles.css missing Lobby header or How it works pill styles")
+    expect(".how-it-works-pill" in css and ".stage-header-row" in css and ".stage-eyebrow-dot" in css and ".subcopy-anchor" in css, "styles.css missing two-row header, eyebrow, or How it works pill styles")
 
-    # WCAG AA contrast checks for guide visual preview callouts, badges & inactive tabs
-    guide_pairs = [
+    # WCAG AA contrast checks for muted helper text & guide visual preview elements
+    muted_pairs = [
+        ("muted helper on paper", "#57534a", "#f8f6f1"),
+        ("muted helper on white card", "#57534a", "#ffffff"),
+        ("muted helper on tinted panel", "#57534a", "#f0ede5"),
         ("guide callout chip", "#9f300c", "#fff4ef"),
         ("guide libre badge", "#146c42", "#e5f4ec"),
         ("guide exempt badge", "#4c4942", "#e7e2d7"),
@@ -249,7 +257,7 @@ def check_static_and_security() -> int:
         ("guide inactive tab", "#4c4942", "#f0ede5"),
         ("guide active tab", "#f8f6f1", "#151514"),
     ]
-    for label, fg, bg in guide_pairs:
+    for label, fg, bg in muted_pairs:
         cr = contrast_ratio(fg, bg)
         expect(cr >= 4.5, f"{label} contrast {cr:.2f}:1 < 4.5:1 ({fg} on {bg})")
 

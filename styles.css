@@ -693,20 +693,70 @@ button:disabled {
   gap: 16px;
 }
 
+.stage-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.stage-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stage-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stage-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-eyebrow-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-orange);
+  flex-shrink: 0;
+}
+
 .stage-heading {
   margin: 0;
-  font-size: 1.35rem;
+  font-size: 1.38rem;
   font-weight: 700;
   letter-spacing: -0.03em;
-  line-height: 1.2;
+  line-height: 1.15;
+  color: var(--ink-primary);
   text-wrap: balance;
 }
 
 .stage-subcopy {
-  margin: 4px 0 0;
-  font-size: 0.9rem;
-  line-height: 1.45;
-  color: var(--ink-secondary);
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.38;
+  color: var(--ink-muted);
+  width: 100%;
+}
+
+.subcopy-anchor {
+  color: var(--ink-primary);
+  font-weight: 600;
 }
 
 /* Primary & Ghost Buttons */
@@ -1027,20 +1077,7 @@ button:disabled {
   flex-shrink: 0;
 }
 
-/* Lobby Stage Header & Non-Destructive How It Works Pill */
-.lobby-header {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.lobby-header-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
+/* Lobby Stage How It Works Pill */
 .how-it-works-pill {
   display: inline-flex;
   align-items: center;
@@ -2056,8 +2093,8 @@ button:disabled {
 .field-hint {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
 }
 
 .form-actions {
@@ -2238,19 +2275,6 @@ button:disabled {
    Stage 4A: Claiming, Option B Math & Dark Personal Share Card
    ========================================================================== */
 
-.stage-header-bar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-}
-
-.stage-header-bar > div {
-  min-width: 0;
-  flex: 1 1 170px;
-}
-
 .stage-header-actions {
   display: inline-flex;
   align-items: center;
@@ -2259,7 +2283,7 @@ button:disabled {
   flex-wrap: nowrap;
 }
 
-.stage-header-bar .btn-ghost {
+.stage-header .btn-ghost {
   flex-shrink: 0;
 }
 
@@ -3102,7 +3126,7 @@ button:disabled {
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.74rem;
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
   text-align: center;
 }
 
@@ -4693,8 +4717,8 @@ button:disabled {
 .rounding-note {
   margin: -4px 0 0;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
   text-align: center;
 }
 

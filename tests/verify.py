@@ -86,7 +86,31 @@ def check_static_and_security() -> int:
         == ["config.js", "qr-svg.js", "supabase-client.js", "app.js"],
         "index.html script order must be config.js -> qr-svg.js -> supabase-client.js -> app.js",
     )
-    expect('name="referrer" content="no-referrer"' in html, "Missing no-referrer meta tag")
+    expect('name="referrer" content="strict-origin-when-cross-origin"' in html, "Missing strict-origin-when-cross-origin referrer meta tag in index.html")
+    csp_match = re.search(r'http-equiv="Content-Security-Policy"\s+content="([^"]+)"', html)
+    expect(csp_match is not None, "Missing Content-Security-Policy meta tag in index.html")
+    csp_val = csp_match.group(1)
+    for bad_dir in ["frame-ancestors", "report-uri", "sandbox"]:
+        expect(bad_dir not in csp_val, f"Meta CSP must not include unsupported directive: {bad_dir}")
+    for req_dir in [
+        "https://cdn.jsdelivr.net",
+        "https://badelrcjcbarzloebdzd.supabase.co",
+        "wss://badelrcjcbarzloebdzd.supabase.co",
+        "connect-src 'self' https://badelrcjcbarzloebdzd.supabase.co wss://badelrcjcbarzloebdzd.supabase.co data: blob:",
+        "worker-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+    ]:
+        expect(req_dir in csp_val, f"index.html CSP missing required token: {req_dir}")
+    expect("script-src 'self' https://cdn.jsdelivr.net;" in csp_val, "index.html script-src must not allow unsafe-inline")
+    priv_html = (ROOT / "privacy.html").read_text(encoding="utf-8")
+    expect('http-equiv="Content-Security-Policy"' in priv_html and "script-src 'none'" in priv_html, "privacy.html missing strict CSP meta tag")
+    expect('name="referrer" content="strict-origin-when-cross-origin"' in priv_html, "privacy.html missing referrer meta tag")
+    expect('rel="icon"' in priv_html, "privacy.html missing favicon link")
+    terms_html = (ROOT / "terms.html").read_text(encoding="utf-8")
+    expect('http-equiv="Content-Security-Policy"' in terms_html and "script-src 'none'" in terms_html, "terms.html missing strict CSP meta tag")
+    expect('name="referrer" content="strict-origin-when-cross-origin"' in terms_html, "terms.html missing referrer meta tag")
+    expect('rel="icon"' in terms_html, "terms.html missing favicon link")
     expect("apple-touch-icon.png" in html, "Missing apple-touch-icon link")
     expect('id="landingView"' in html and 'id="landingStartBtn"' in html, "Missing Landing Page elements in index.html")
     expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
@@ -160,6 +184,12 @@ def check_static_and_security() -> int:
     expect((ROOT / "supabase" / "migration_v2_4.sql").exists(), "Missing supabase/migration_v2_4.sql")
     expect((ROOT / "supabase" / "migration_v2_2_hardening.sql").exists(), "Missing supabase/migration_v2_2_hardening.sql")
     expect((ROOT / "supabase" / "migration_v2_3_late_participants.sql").exists(), "Missing supabase/migration_v2_3_late_participants.sql")
+    expect((ROOT / "supabase" / "migration_v2_4_price_limits.sql").exists(), "Missing supabase/migration_v2_4_price_limits.sql")
+    expect("items_price_max_chk" in (ROOT / "supabase" / "migration_v2_4_price_limits.sql").read_text(encoding="utf-8"), "migration_v2_4_price_limits.sql missing items_price_max_chk")
+    expect("const MAX_ITEM_PRICE = 1000000;" in app and "const MAX_ITEM_QTY = 1000;" in app, "app.js missing MAX_ITEM_PRICE / MAX_ITEM_QTY constants")
+    expect("Whole numbers only" in app and "Capped at bill subtotal." in app and "0%\\u2013100% max." in app, "app.js missing visible inline blur validation notes")
+    expect("roundingSurplus" in app and "squadSharesTotal" in app and "coveredByPromo" in app, "app.js missing dynamic rounding surplus or coveredByPromo logic")
+    expect("Rounded up \\u20B10.01" not in app, "app.js must not hardcode Rounded up ₱0.01")
     expect("host_add_participant" in schema and "host_rename_participant" in schema and "host_remove_unclaimed_participant" in schema, "schema.sql missing late-participant Host RPCs")
     expect("getParticipantRemovalGuard" in app and "canManageSquad" in app and "openSquadDialog" in app and "openSquadModalBtn" in app, "app.js missing Manage Squad modal & removal guards")
     expect((ROOT / "tests" / "load-test.mjs").exists(), "Missing tests/load-test.mjs")
@@ -200,7 +230,8 @@ def check_static_and_security() -> int:
     expect('const RELEASE_RESET_KEY = "receivo_release_v";' in app and 'const CURRENT_RELEASE = "2.2";' in app and "runOneTimeReleaseReset();" in app, "app.js missing one-time beta release reset")
     expect("controllerchange" in app and "registration.update()" in app and "isActiveAuthCallbackUrl" in app, "app.js missing guarded SW auto-refresh on controllerchange")
     expect("hasStoredPermanentAuthSession" in supa and "hasStoredPermanentAuthSession" in app, "Missing permanent vs anonymous auth session distinction")
-    expect("receipt-ready-card" in app and "export-locked-box" in app, "app.js missing completion-gated export UI")
+    expect("receipt-ready-card" in app and "export-progress-box" in app and "export-locked-box" not in app, "app.js must use enabled export-progress-box instead of disabled export-locked-box")
+    expect("PENDING COLLECTION" in app and "UNCLAIMED ITEMS" in app and "IN PROGRESS" in app, "app.js missing pre-settlement export status markers")
     expect("Same Squad, Next Round" in app and "Auto-saved to Saved Receipts" in app and "Saved in Live Tabs" in app, "app.js missing post-settlement exit buttons or status copy")
     expect("handleSettledBackToLobby" in app and "handleShareSettledReceipt" in app and "canUseNativeShare" in app, "app.js missing settled exit or Web Share API handlers")
     expect("Receipt Settled" in app and "is-settled-offline" in app and "isSessionSettled" in app, "app.js missing settled header copy or Go Live auto-hide")
@@ -238,9 +269,18 @@ def check_static_and_security() -> int:
         ".bills-join-code-input must use font-size: 16px to prevent iOS Safari zoom",
     )
     expect(
+        re.search(r"\.role-select-wrap\s*\{[^}]*max-width:\s*none", css, re.S) is not None,
+        "styles.css must remove restrictive max-width on .role-select-wrap"
+    )
+    expect(
         re.search(r"\.role-bar\.is-settled-offline\s+\.role-select-wrap\s*\{[^}]*max-width:\s*none", css, re.S) is not None,
         "styles.css must expand .role-select-wrap when settled offline",
     )
+    expect(
+        ".field-note {" in css and "@media (max-width: 380px)" in css and "@media (max-width: 360px)" in css,
+        "styles.css missing .field-note or <=380px/<=360px responsive fixes",
+    )
+    expect(".export-progress-box" in css and ".export-locked-box" not in css, "styles.css must replace .export-locked-box with .export-progress-box")
     expect(
         re.search(r"\.export-exit-btn\s*\{[^}]*min-height:\s*44px", css, re.S) is not None,
         ".export-exit-btn must keep 44px+ touch targets",
@@ -270,6 +310,9 @@ def check_static_and_security() -> int:
         ("muted helper on white card", "#57534a", "#ffffff"),
         ("muted helper on tinted panel", "#57534a", "#f0ede5"),
         ("guide callout chip", "#9f300c", "#fff4ef"),
+        ("field validation note on paper", "#9f300c", "#f8f6f1"),
+        ("field validation note on tinted panel", "#9f300c", "#f0ede5"),
+        ("png pending banner", "#9f300c", "#fff1e8"),
         ("guide libre badge", "#146c42", "#e5f4ec"),
         ("guide exempt badge", "#4c4942", "#e7e2d7"),
         ("guide exempt name", "#57534a", "#f3f0e9"),
@@ -1012,6 +1055,71 @@ test("U20 Single-source-of-truth local history unifies archive & recent, cleans 
   eq(localStorage.getItem("receivo_v1_4_recent"), null);
 }});
 
+test("U21 Dynamic rounding surplus, promo-covered zero-total state, and MAX_ITEM_PRICE clamping", () => {{
+  // 1. ₱100 split 3 ways = ₱33.34 × 3 = ₱100.02 -> surplus ₱0.02
+  var split3 = calculateShares(makeSession({{
+    participants: [
+      {{ id: "p1", name: "Alex", isLibre: false }},
+      {{ id: "p2", name: "Sam", isLibre: false }},
+      {{ id: "p3", name: "Mia", isLibre: false }}
+    ],
+    items: [{{
+      id: "i1", name: "Cake", qty: 1, price: 100, splitMode: "shared",
+      claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}]
+    }}]
+  }}));
+  eq(split3.squadSharesTotal, 100.02);
+  eq(split3.roundingSurplus, 0.02);
+
+  // 2. ₱100 split 2 ways = exact ₱100.00 -> surplus ₱0.00
+  var split2 = calculateShares(makeSession({{
+    items: [{{
+      id: "i1", name: "Pizza", qty: 1, price: 100, splitMode: "shared",
+      claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}]
+    }}]
+  }}));
+  eq(split2.squadSharesTotal, 100);
+  eq(split2.roundingSurplus, 0);
+
+  // 3. Empty receipt (0 items) must NOT settle
+  var empty = calculateShares(makeSession({{ items: [], discountValue: 100 }}));
+  eq(empty.coveredByPromo, false);
+  eq(empty.allSettled, false);
+  eq(isSessionSettled(makeSession({{ items: [], discountValue: 100 }})), false);
+
+  // 4. Encoded items fully covered by promo/discount settle cleanly without forcing claims
+  var promoSess = makeSession({{
+    discountType: "fixed",
+    discountValue: 100,
+    items: [{{ id: "i1", name: "Meal", qty: 1, price: 100, splitMode: "qty", claims: [] }}]
+  }});
+  var promoRes = calculateShares(promoSess);
+  eq(promoRes.totals.grandTotal, 0);
+  eq(promoRes.coveredByPromo, true);
+  eq(promoRes.allSettled, true);
+  eq(promoRes.roundingSurplus, 0);
+  eq(isSessionSettled(promoSess), true);
+
+  // 5. Prior verified payment on a promo-covered bill keeps bill unsettled until refunded
+  promoSess.payments.push({{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 50, method: "GCash", status: "verified" }});
+  var promoRefund = calculateShares(promoSess);
+  eq(promoRefund.coveredByPromo, false);
+  eq(promoRefund.allSettled, false);
+  eq(promoRefund.tayaRefundOwed, 50);
+
+  // 6. normalize() clamps absurd price/qty/fee/discount to MAX_ITEM_PRICE / MAX_ITEM_QTY
+  var absurd = normalize(makeSession({{
+    flatFee: 999999999,
+    discountType: "fixed",
+    discountValue: 999999999,
+    items: [{{ id: "i1", name: "Typo", qty: 5000, price: 999999999999, splitMode: "qty", claims: [] }}]
+  }}));
+  eq(absurd.items[0].price, 1000000);
+  eq(absurd.items[0].qty, 1000);
+  eq(absurd.flatFee, 1000000);
+  eq(absurd.discountValue, 1000000);
+}});
+
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
 test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
   var s = createBlankSession();
@@ -1473,7 +1581,7 @@ def main() -> int:
         res = subprocess.run([runtime_bin, str(ROOT / "math.test.mjs")], capture_output=True, text=True)
         if res.returncode != 0:
             raise AssertionError(f"math.test.mjs failed:\n{res.stdout}\n{res.stderr}")
-        print(f"[PASS] math.test.mjs (20/20 scenarios via node)")
+        print(f"[PASS] math.test.mjs (23/23 scenarios via node)")
         res_load = subprocess.run([runtime_bin, str(ROOT / "tests" / "load-test.mjs")], capture_output=True, text=True)
         if res_load.returncode != 0:
             raise AssertionError(f"tests/load-test.mjs failed:\n{res_load.stdout}\n{res_load.stderr}")

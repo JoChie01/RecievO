@@ -243,13 +243,19 @@ button:disabled {
   position: relative;
   display: flex;
   align-items: center;
-  min-width: 84px;
+  min-width: 72px;
   flex: 1 1 auto;
-  max-width: 190px;
+  max-width: none;
 }
 
 .role-bar.is-settled-offline .role-select-wrap {
   max-width: none;
+}
+
+@media (min-width: 560px) {
+  .role-bar {
+    max-width: min(620px, calc(100vw - 24px));
+  }
 }
 
 .role-bar.is-viewer-hidden {
@@ -2236,6 +2242,15 @@ button:disabled {
   color: var(--ink-muted);
 }
 
+.field-note {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #9f300c;
+}
+
 .form-actions {
   display: flex;
   align-items: center;
@@ -3251,7 +3266,7 @@ button:disabled {
   font-size: 0.86rem;
 }
 
-.export-locked-box {
+.export-progress-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3261,12 +3276,27 @@ button:disabled {
   border: 1px dashed var(--border-strong);
 }
 
-.export-locked-note {
+.export-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-progress-label {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-primary);
+}
+
+.export-progress-note {
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: var(--ink-muted);
-  text-align: center;
 }
 
 /* Squad Shares Breakdown List */
@@ -5326,6 +5356,80 @@ button:disabled {
 
   .live-status-pill {
     padding: 4px;
+  }
+}
+
+@media (max-width: 380px) {
+  .segmented-btn {
+    gap: 4px;
+    padding: 6px 6px;
+    font-size: 0.75rem;
+    letter-spacing: -0.01em;
+  }
+
+  .segmented-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+@media (max-width: 360px) {
+  .role-bar-wrap {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .role-bar {
+    gap: 4px;
+    padding: 4px 4px 4px 6px;
+  }
+
+  .role-led {
+    display: none;
+  }
+
+  .role-viewer {
+    gap: 4px;
+  }
+
+  .role-select {
+    padding: 4px 17px 4px 7px;
+  }
+
+  .role-chevron {
+    right: 4px;
+    width: 11px;
+    height: 11px;
+  }
+
+  .role-utilities {
+    gap: 2px;
+  }
+
+  .icon-btn {
+    width: 30px;
+    height: 32px;
+  }
+
+  .icon-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .go-live-pill {
+    gap: 4px;
+    padding: 0 6px;
+    font-size: 0.7rem;
+  }
+
+  .segmented-btn svg {
+    display: none;
+  }
+
+  .field-row-even .field-label {
+    font-size: 0.65rem;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
   }
 }
 

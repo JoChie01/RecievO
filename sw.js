@@ -8,7 +8,7 @@
    - Strict bypass for non-GET and cross-origin requests (Supabase, CDNs, fonts).
    ========================================================================== */
 
-const CACHE_NAME = "receivo-shell-v2-17";
+const CACHE_NAME = "receivo-shell-v2-18";
 const APP_SHELL = [
   "./",
   "./index.html",

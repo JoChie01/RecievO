@@ -101,7 +101,8 @@ def check_static_and_security() -> int:
     for req_token in [
         ">Modes</button>", ">Squad</button>", ">Taya</button>", ">Receipt</button>", ">Settle</button>",
         "guideBackBtn", "guideStepProgress", "guideNextBtn",
-        "Use As-Is", "NO LOGIN", "Go Live", "MULTI-PHONE",
+        "Offline Mode", "1 Phone &middot; Default", "NO LOGIN", "Go Live", "MULTI-PHONE",
+        "Start right away on 1 phone. Switch <em>Viewing as</em> per friend.",
         "guide-mini-input", "+ Add",
         "JM", "Carlo", "Mia", "Libre", "TAYA", "Exempt (Libre)",
         "Sizzling Sisig", "&#8369;320.00", "2&times; Qty Slots",
@@ -113,6 +114,7 @@ def check_static_and_security() -> int:
     expect("guideSkipBtn" not in guide_html, "Redundant Skip button must be removed from #guideDialog footer")
     modes_section = guide_html[guide_html.index('id="guidePanel-0"') : guide_html.index('id="guidePanel-1"')]
     expect("guide-preview-frame" not in modes_section, "Modes tab must not wrap the two comparison cards in a nested dashed frame")
+    expect("guide-live-dot" not in html and "guide-live-dot" not in css, "Orange dot beside Go Live in Modes tab must be removed for clean left-edge alignment")
     for preview_part in guide_html.split('class="guide-preview-frame"')[1:]:
         frame_html = preview_part.split("guide-explanation", 1)[0]
         expect("<button" not in frame_html, "Mini-UI preview frames must not contain focusable fake <button> elements")

@@ -1650,14 +1650,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.guide-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent-orange);
-  flex-shrink: 0;
-}
-
 .guide-compare-sub {
   font-family: var(--font-mono);
   font-size: 0.72rem;

@@ -92,11 +92,23 @@ def check_static_and_security() -> int:
     expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
     expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
     expect('id="squadDialog"' in html and 'id="squadDialogBody"' in html, "index.html missing #squadDialog modal")
-    expect('id="guideDialog"' in html and 'id="guideDialogTitle"' in html and 'id="guideGotItBtn"' in html, "index.html missing #guideDialog modal")
-    expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html, "#guideDialog must support close button and light dismiss")
+    expect('id="guideDialog"' in html and 'id="guideDialogTitle"' in html and 'tabindex="-1"' in html, "index.html missing accessible #guideDialog modal with tabindex=-1")
+    expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html and 'aria-label="Close guide"' in html, "#guideDialog must support close button (aria-label='Close guide') and light dismiss")
     guide_html = html[html.index('id="guideDialog"') : html.index('</dialog>', html.index('id="guideDialog"'))]
-    for step_label in ["Add Squad", "Pick Taya", "Encode Receipt", "Claim &amp; Settle", "Offline Pass-Around", "Live Room QR"]:
-        expect(step_label in guide_html, f"#guideDialog missing walkthrough copy: {step_label}")
+    expect('role="tablist"' in guide_html and guide_html.count('role="tab"') == 4 and guide_html.count('role="tabpanel"') == 4, "#guideDialog must have WAI-ARIA tablist with 4 tabs and 4 tabpanels")
+    for req_token in [
+        "1. Squad", "2. Taya", "3. Receipt", "4. Settle",
+        "guideBackBtn", "guideStepProgress", "guideSkipBtn", "guideNextBtn",
+        "JM", "Carlo", "Mia", "Libre", "TAYA", "Exempt (Libre)",
+        "Sizzling Sisig", "&#8369;320.00", "2&times; Qty Slots",
+        "Barkada Platter", "&#8369;680.00", "Shared Split", "&divide; 3 friends",
+        "+10% Service Charge", "&#8369;0.00 left", "ALL SETTLED",
+        "Offline Pass-Around", "Live Room QR",
+    ]:
+        expect(req_token in guide_html, f"#guideDialog missing visual walkthrough token: {req_token}")
+    for preview_part in guide_html.split('class="guide-preview-frame"')[1:]:
+        frame_html = preview_part.split("guide-explanation", 1)[0]
+        expect("<button" not in frame_html, "Mini-UI preview frames must not contain focusable fake <button> elements")
     role_bar_html = html[html.index('class="role-utilities"') : html.index('</header>')]
     expect("openSquadModalBtn" not in role_bar_html and "lobbyHowItWorksBtn" not in role_bar_html and "howItWorks" not in role_bar_html, "+ Squad and How it works buttons must never be added to the top utility bar")
     expect("privacy.html" in html and "terms.html" in html, "Missing legal page links in index.html")
@@ -152,12 +164,15 @@ def check_static_and_security() -> int:
     expect("billsJoinRoomForm" in app and "inlineTayaHandoffBtn" in app and "payAmountManuallyEdited" in app, "app.js missing v2.7 join-by-code, inline handoff & live pay sync")
     expect("createDemoSession" not in app and "loadDemoBtn" not in app, "app.js must not contain createDemoSession or loadDemoBtn")
     expect('const ONBOARDED_KEY = "receivo_onboarded";' in app and 'id="howItWorksBtn"' in app, "app.js missing receivo_onboarded key or Saved Receipts How it works button")
-    expect('id="lobbyHowItWorksBtn"' in app and 'function openGuideDialog()' in app, "app.js missing Lobby How it works button or openGuideDialog()")
+    expect('id="lobbyHowItWorksBtn"' in app and 'function openGuideDialog()' in app and 'function setGuideStep(' in app, "app.js missing Lobby How it works button or guide step helpers")
+    expect('function renderEditSquadButtonHtml(' in app and 'Edit Squad (' in app and 'Squad (' in app and 'Edit or add squad participants (' in app, "app.js missing count-aware Edit Squad / Squad button helper")
+    expect('titleEl.textContent = `Edit Squad (${state.participants.length})`;' in app and '+ Add latecomer' in app, "app.js #squadDialog must display Edit Squad (N) title and + Add latecomer input")
+    expect("+ Squad</button>" not in app, "Ambiguous '+ Squad' button label must be replaced")
     expect('Step 1: Add at least 2 friends below, then pick who paid the bill (Taya).' in app, "app.js missing clear empty Lobby Step 1 instruction")
     expect('placeholder="e.g. Carlo, Mia, JM"' in app, "app.js missing concrete Lobby member placeholder")
-    guide_fn_body = app[app.index("function openGuideDialog()") : app.index("/* --- Scoped Add / Manage Squad Modal")]
+    guide_fn_body = app[app.index("const GUIDE_STEP_COUNT =") : app.index("/* --- Scoped Add / Manage Squad Modal")]
     for forbidden_call in ["ONBOARDED_KEY", "markOnboarded", "splashOverlay", "openLandingView", "render(", "saveSession"]:
-        expect(forbidden_call not in guide_fn_body, f"openGuideDialog() must be non-destructive (found {forbidden_call})")
+        expect(forbidden_call not in guide_fn_body, f"guide dialog helpers must be non-destructive (found {forbidden_call})")
     bills_how_idx = app.index('if (btn.id === "howItWorksBtn")')
     bills_how_snippet = app[bills_how_idx : bills_how_idx + 140]
     expect("openGuideDialog();" in bills_how_snippet and "openLandingView" not in bills_how_snippet, "Saved Receipts How it works button must open #guideDialog, not #landingView")
@@ -214,10 +229,29 @@ def check_static_and_security() -> int:
         ".squad-rename-input must use font-size: 16px to prevent iOS Safari zoom",
     )
     expect(
-        re.search(r"\.guide-got-it-btn\s*\{[^}]*min-height:\s*44px", css, re.S) is not None,
-        ".guide-got-it-btn must keep 44px+ touch targets",
+        re.search(r"\.squad-trigger-btn\s*\{[^}]*min-height:\s*42px", css, re.S) is not None
+        and "font-variant-numeric: tabular-nums" in css,
+        ".squad-trigger-btn must keep 42px touch target and tabular-nums",
+    )
+    expect(
+        ".guide-dialog:focus {" in css and ".dialog-close-btn:focus:not(:focus-visible)" in css and ".guide-panel {" in css,
+        "styles.css missing guide modal focus-visible polish or panel rules",
     )
     expect(".how-it-works-pill" in css and ".lobby-header-top" in css, "styles.css missing Lobby header or How it works pill styles")
+
+    # WCAG AA contrast checks for guide visual preview callouts, badges & inactive tabs
+    guide_pairs = [
+        ("guide callout chip", "#9f300c", "#fff4ef"),
+        ("guide libre badge", "#146c42", "#e5f4ec"),
+        ("guide exempt badge", "#4c4942", "#e7e2d7"),
+        ("guide exempt name", "#57534a", "#f3f0e9"),
+        ("guide dark settled pill", "#34d389", "#1c1b19"),
+        ("guide inactive tab", "#4c4942", "#f0ede5"),
+        ("guide active tab", "#f8f6f1", "#151514"),
+    ]
+    for label, fg, bg in guide_pairs:
+        cr = contrast_ratio(fg, bg)
+        expect(cr >= 4.5, f"{label} contrast {cr:.2f}:1 < 4.5:1 ({fg} on {bg})")
 
     m_orange = re.search(r"--accent-orange-btn:\s*(#[0-9a-fA-F]{6})", css)
     m_green = re.search(r"--accent-green-text:\s*(#[0-9a-fA-F]{6})", css)
@@ -267,7 +301,8 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
     settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
     squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
-    guide_dialog_block = app_src[app_src.index("function openGuideDialog()") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
+    guide_dialog_block = app_src[app_src.index("const GUIDE_STEP_COUNT =") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
+    squad_btn_block = app_src[app_src.index("function renderEditSquadButtonHtml(") : app_src.index("function renderTayaEntryStage(")]
     onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
     onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
@@ -374,6 +409,9 @@ var SessionStore = {{
 }};
 {squad_guard_block}
 {guide_dialog_block}
+var state = null;
+function isLiveWriteBlocked() {{ return false; }}
+{squad_btn_block}
 {onboard_keys_block}
 {reset_block}
 {onboard_block}
@@ -781,17 +819,42 @@ test("U17 Latecomer math, refund recalculation, removal guardrails & Host-only s
   authUser = null;
 }});
 
-test("U18 openGuideDialog is non-destructive (preserves onboarded, splash, drafts, live state & bypasses)", () => {{
+test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly through all 4 visual slides", () => {{
   var opened = 0;
   var closed = 0;
+  var dlgFocused = 0;
+  var elems = {{}};
+  function makeMockEl(id) {{
+    return {{
+      id: id,
+      hidden: false,
+      disabled: false,
+      tabIndex: 0,
+      textContent: "",
+      attrs: {{}},
+      focused: 0,
+      setAttribute: function(k, v) {{ this.attrs[k] = v; }},
+      focus: function() {{ this.focused += 1; }}
+    }};
+  }}
+  for (var i = 0; i < 4; i++) {{
+    elems["guideTab-" + i] = makeMockEl("guideTab-" + i);
+    elems["guidePanel-" + i] = makeMockEl("guidePanel-" + i);
+  }}
+  ["guideBackBtn", "guideNextBtn", "guideSkipBtn", "guideStepProgress"].forEach(function(id) {{
+    elems[id] = makeMockEl(id);
+  }});
   var mockGuide = {{
     open: false,
     showModal: function() {{ this.open = true; opened += 1; }},
-    close: function() {{ this.open = false; closed += 1; }}
+    close: function() {{ this.open = false; closed += 1; }},
+    focus: function() {{ dlgFocused += 1; }}
   }};
+  elems.guideDialog = mockGuide;
+
   var prevDoc = globalThis.document;
   globalThis.document = {{
-    getElementById: function(id) {{ return id === "guideDialog" ? mockGuide : null; }}
+    getElementById: function(id) {{ return elems[id] || null; }}
   }};
   try {{
     localStorage.removeItem("receivo_onboarded");
@@ -805,10 +868,35 @@ test("U18 openGuideDialog is non-destructive (preserves onboarded, splash, draft
 
     openGuideDialog();
     eq(opened, 1, "guideDialog opened via showModal");
-    eq(mockGuide.open, true);
-    // Calling again while open is a safe no-op
+    eq(dlgFocused, 1, "dialog container focused so close button avoids stuck focus ring");
+    eq(elems.guideBackBtn.disabled, true, "Back disabled on step 1");
+    eq(elems.guideStepProgress.textContent, "1 / 4");
+    eq(elems.guideSkipBtn.hidden, false, "Skip visible on step 1");
+    eq(elems.guideNextBtn.textContent, "Next \u2192");
+    eq(elems["guidePanel-0"].hidden, false);
+    eq(elems["guidePanel-1"].hidden, true);
+    eq(elems["guideTab-0"].attrs["aria-selected"], "true");
+
+    // Step forward via setGuideStep with keyboard focusTab
+    setGuideStep(3, {{ focusTab: true }});
+    eq(elems["guideTab-3"].focused, 1, "keyboard tab switch moves focus");
+    eq(elems.guideBackBtn.disabled, false);
+    eq(elems.guideStepProgress.textContent, "4 / 4");
+    eq(elems.guideSkipBtn.hidden, true, "Skip hidden on final step");
+    eq(elems.guideNextBtn.textContent, "Got it", "Next becomes Got it on step 4");
+    eq(elems["guidePanel-3"].hidden, false);
+    eq(elems["guidePanel-0"].hidden, true);
+
+    // Wraparound via ArrowRight from Step 4 -> Step 1
+    setGuideStep(4);
+    eq(elems.guideStepProgress.textContent, "1 / 4");
+
+    // Calling openGuideDialog while already open stays safe and resets to Step 1
+    setGuideStep(2);
     openGuideDialog();
     eq(opened, 1, "already-open guideDialog does not re-call showModal");
+    eq(elems.guideStepProgress.textContent, "1 / 4", "openGuideDialog resets to step 1");
+
     // Dismissing leaves onboarded flag & active receipt completely untouched
     mockGuide.close();
     eq(closed, 1);
@@ -821,6 +909,30 @@ test("U18 openGuideDialog is non-destructive (preserves onboarded, splash, draft
   }} finally {{
     globalThis.document = prevDoc;
   }}
+}});
+
+test("U19 Edit Squad button labels & counts update dynamically on Encode and Claim & Settle", () => {{
+  state = makeSession({{
+    participants: [
+      {{ id: "p1", name: "JM", isLibre: false }},
+      {{ id: "p2", name: "Carlo", isLibre: false }},
+      {{ id: "p3", name: "Mia", isLibre: true }}
+    ]
+  }});
+  var enc3 = renderEditSquadButtonHtml("encode");
+  ok(enc3.indexOf("Edit Squad (") !== -1 && enc3.indexOf(">3<") !== -1, "Encode shows Edit Squad (3)");
+  ok(enc3.indexOf('aria-label="Edit or add squad participants (3)"') !== -1);
+  ok(enc3.indexOf('stroke-width="1.75"') !== -1);
+
+  var set3 = renderEditSquadButtonHtml("settle");
+  ok(set3.indexOf("Squad (") !== -1 && set3.indexOf(">3<") !== -1, "Settle shows compact Squad (3)");
+  ok(set3.indexOf("squad-trigger-pencil") !== -1, "Settle includes subtle pencil icon");
+  ok(set3.indexOf('aria-label="Edit or add squad participants (3)"') !== -1);
+
+  state.participants.push({{ id: "p4", name: "Kai", isLibre: false }});
+  var enc4 = renderEditSquadButtonHtml("encode");
+  var set4 = renderEditSquadButtonHtml("settle");
+  ok(enc4.indexOf(">4<") !== -1 && set4.indexOf(">4<") !== -1, "Count updates dynamically to 4");
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===

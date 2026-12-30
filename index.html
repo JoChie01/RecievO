@@ -489,10 +489,10 @@
     <div class="dialog-sheet">
       <div class="dialog-header">
         <div>
-          <h2 id="squadDialogTitle" class="dialog-title">Manage Squad</h2>
+          <h2 id="squadDialogTitle" class="dialog-title squad-dialog-title">Edit Squad</h2>
           <p class="dialog-sub">Add latecomers, fix typos, or remove unclaimed seats.</p>
         </div>
-        <button type="button" class="dialog-close-btn" data-close-dialog="squadDialog" aria-label="Close manage squad">
+        <button type="button" class="dialog-close-btn" data-close-dialog="squadDialog" aria-label="Close edit squad">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
@@ -502,55 +502,162 @@
     </div>
   </dialog>
 
-  <!-- Non-Destructive How It Works Guide Modal -->
-  <dialog id="guideDialog" class="thermal-dialog guide-dialog" closedby="any" aria-labelledby="guideDialogTitle">
-    <div class="dialog-sheet">
-      <div class="dialog-header">
-        <div>
-          <h2 id="guideDialogTitle" class="dialog-title">How ReceivO Works</h2>
-          <p class="dialog-sub">Four quick steps from table to settled receipt.</p>
-        </div>
-        <button type="button" class="dialog-close-btn" data-close-dialog="guideDialog" aria-label="Close how it works guide">
+  <!-- Non-Destructive 4-Step Visual Annotated Guide Modal -->
+  <dialog id="guideDialog" class="thermal-dialog guide-dialog" tabindex="-1" closedby="any" aria-labelledby="guideDialogTitle">
+    <div class="dialog-sheet guide-sheet">
+      <div class="dialog-header guide-header">
+        <h2 id="guideDialogTitle" class="dialog-title">How ReceivO Works</h2>
+        <button type="button" class="dialog-close-btn" data-close-dialog="guideDialog" aria-label="Close guide">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
-      <div class="dialog-body">
-        <ol class="guide-steps-list">
-          <li class="guide-step-item">
-            <span class="guide-step-num" aria-hidden="true">1</span>
-            <div class="guide-step-copy">
-              <h3>Add Squad</h3>
-              <p>Add at least 2 friends in the Lobby. Mark a birthday celebrant <strong>Libre</strong> so their share splits across the paying squad.</p>
+
+      <div class="dialog-body guide-body">
+        <div id="guideTablist" class="guide-tablist" role="tablist" aria-label="Walkthrough steps">
+          <button type="button" role="tab" id="guideTab-0" class="guide-tab" data-guide-tab="0" aria-controls="guidePanel-0" aria-selected="true" tabindex="0">1. Squad</button>
+          <button type="button" role="tab" id="guideTab-1" class="guide-tab" data-guide-tab="1" aria-controls="guidePanel-1" aria-selected="false" tabindex="-1">2. Taya</button>
+          <button type="button" role="tab" id="guideTab-2" class="guide-tab" data-guide-tab="2" aria-controls="guidePanel-2" aria-selected="false" tabindex="-1">3. Receipt</button>
+          <button type="button" role="tab" id="guideTab-3" class="guide-tab" data-guide-tab="3" aria-controls="guidePanel-3" aria-selected="false" tabindex="-1">4. Settle</button>
+        </div>
+
+        <div id="guideStageWrap" class="guide-stage-wrap">
+          <!-- Slide 1: Add Squad & Libre -->
+          <section role="tabpanel" id="guidePanel-0" class="guide-panel" data-guide-panel="0" aria-labelledby="guideTab-0">
+            <div class="guide-preview-frame" aria-hidden="true">
+              <div class="guide-preview-bar">
+                <span class="guide-preview-kicker">SQUAD (3)</span>
+                <span class="guide-preview-sample">Sample</span>
+              </div>
+              <div class="guide-squad-chips">
+                <span class="guide-member-chip">
+                  <span class="guide-avatar">JM</span>
+                  <span class="guide-member-name">JM</span>
+                </span>
+                <span class="guide-member-chip">
+                  <span class="guide-avatar">CA</span>
+                  <span class="guide-member-name">Carlo</span>
+                </span>
+                <span class="guide-member-chip is-libre">
+                  <span class="guide-avatar is-libre">MI</span>
+                  <span class="guide-member-name">Mia</span>
+                  <span class="guide-badge is-libre">Libre</span>
+                </span>
+              </div>
+              <div class="guide-callout-row is-end">
+                <span class="guide-callout-chip">
+                  <svg class="guide-callout-arrow" viewBox="0 0 12 12" fill="none"><path d="M6 10V2M6 2L2.5 5.5M6 2L9.5 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Celebrant &middot; &#8369;0 share</span>
+                </span>
+              </div>
             </div>
-          </li>
-          <li class="guide-step-item">
-            <span class="guide-step-num" aria-hidden="true">2</span>
-            <div class="guide-step-copy">
-              <h3>Pick Taya</h3>
-              <p>Spin the roulette or tap a name to choose who fronted the bill. Libre friends are automatically exempt.</p>
+            <p class="guide-explanation">Tap <strong>Libre</strong> on a celebrant &rarr; their share splits evenly across everyone else.</p>
+          </section>
+
+          <!-- Slide 2: Pick Taya -->
+          <section role="tabpanel" id="guidePanel-1" class="guide-panel" data-guide-panel="1" aria-labelledby="guideTab-1" hidden>
+            <div class="guide-preview-frame" aria-hidden="true">
+              <div class="guide-preview-bar">
+                <span class="guide-preview-kicker">TAYA SELECTOR</span>
+                <span class="guide-spin-pill">
+                  <svg viewBox="0 0 16 16" fill="none"><path d="M13 8A5 5 0 1 1 11.4 4.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M11.6 2.2V4.7H9.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Spin Roulette</span>
+                </span>
+              </div>
+              <div class="guide-taya-list">
+                <div class="guide-taya-row is-taya">
+                  <span class="guide-member-inline">
+                    <span class="guide-avatar is-taya">JM</span>
+                    <span class="guide-member-name">JM</span>
+                  </span>
+                  <span class="guide-badge is-taya">TAYA</span>
+                </div>
+                <div class="guide-taya-row">
+                  <span class="guide-member-inline">
+                    <span class="guide-avatar">CA</span>
+                    <span class="guide-member-name">Carlo</span>
+                  </span>
+                  <span class="guide-row-meta">Eligible</span>
+                </div>
+                <div class="guide-taya-row is-exempt">
+                  <span class="guide-member-inline">
+                    <span class="guide-avatar is-exempt">MI</span>
+                    <span class="guide-member-name">Mia</span>
+                  </span>
+                  <span class="guide-badge is-exempt">Exempt (Libre)</span>
+                </div>
+              </div>
             </div>
-          </li>
-          <li class="guide-step-item">
-            <span class="guide-step-num" aria-hidden="true">3</span>
-            <div class="guide-step-copy">
-              <h3>Encode Receipt</h3>
-              <p>Add dishes as <strong>Qty Slots</strong> or <strong>Shared Platters</strong>, plus optional VAT, Service Charge, flat fees, and promo discounts.</p>
+            <p class="guide-explanation">Tap who fronted the bill &mdash; or spin the roulette. Libre friends are skipped.</p>
+          </section>
+
+          <!-- Slide 3: Encode Dishes (Qty Slots vs. Shared) -->
+          <section role="tabpanel" id="guidePanel-2" class="guide-panel" data-guide-panel="2" aria-labelledby="guideTab-2" hidden>
+            <div class="guide-preview-frame" aria-hidden="true">
+              <div class="guide-receipt-rows">
+                <div class="guide-receipt-row">
+                  <div class="guide-receipt-top">
+                    <span class="guide-dish-name">Sizzling Sisig</span>
+                    <span class="guide-dish-price">&#8369;320.00</span>
+                  </div>
+                  <div class="guide-receipt-tags">
+                    <span class="guide-badge is-neutral">2&times; Qty Slots</span>
+                    <span class="guide-slot-chip">JM</span>
+                    <span class="guide-slot-chip">Carlo</span>
+                  </div>
+                </div>
+                <div class="guide-receipt-row">
+                  <div class="guide-receipt-top">
+                    <span class="guide-dish-name">Barkada Platter</span>
+                    <span class="guide-dish-price">&#8369;680.00</span>
+                  </div>
+                  <div class="guide-receipt-tags">
+                    <span class="guide-badge is-libre">Shared Split</span>
+                    <span class="guide-split-meta">&divide; 3 friends</span>
+                  </div>
+                </div>
+              </div>
+              <div class="guide-callout-row">
+                <span class="guide-charge-pill">+10% Service Charge</span>
+              </div>
             </div>
-          </li>
-          <li class="guide-step-item">
-            <span class="guide-step-num" aria-hidden="true">4</span>
-            <div class="guide-step-copy">
-              <h3>Claim &amp; Settle</h3>
-              <p>Each friend claims what they ate, scans Taya&apos;s QR at the top, and submits payment. Once settled, <strong>Copy Text</strong>, <strong>Save PNG</strong>, or <strong>Share</strong> unlocks.</p>
+            <p class="guide-explanation"><strong>Qty Slots</strong> = claim individual orders. <strong>Shared</strong> = divides equally among everyone who taps it.</p>
+          </section>
+
+          <!-- Slide 4: Claim, QR & Settle -->
+          <section role="tabpanel" id="guidePanel-3" class="guide-panel" data-guide-panel="3" aria-labelledby="guideTab-3" hidden>
+            <div class="guide-preview-frame" aria-hidden="true">
+              <div class="guide-dark-card">
+                <div class="guide-dark-top">
+                  <span class="guide-dark-amount">&#8369;0.00 left</span>
+                  <span class="guide-badge is-settled-dark">ALL SETTLED</span>
+                </div>
+                <span class="guide-dark-sub">Taya QR &middot; Copy Text &middot; Save PNG &middot; Share</span>
+              </div>
+              <div class="guide-mode-strip">
+                <div class="guide-mode-chip">
+                  <span class="guide-mode-chip-title">Offline Pass-Around</span>
+                  <span class="guide-mode-chip-sub">1 phone &middot; switch Viewing as</span>
+                </div>
+                <div class="guide-mode-chip">
+                  <span class="guide-mode-chip-title">Live Room QR</span>
+                  <span class="guide-mode-chip-sub">Scan QR &middot; zero guest login</span>
+                </div>
+              </div>
             </div>
-          </li>
-        </ol>
-        <p class="guide-mode-note">
-          <strong>Offline Pass-Around:</strong> 1 phone, switch <em>Viewing as</em>, works offline &middot; <strong>Live Room QR:</strong> Host signs in once; friends scan QR with zero login.
-        </p>
-        <button type="button" id="guideGotItBtn" class="btn-primary btn-accent guide-got-it-btn" data-close-dialog="guideDialog">Got it</button>
+            <p class="guide-explanation">Claim what you ate, scan Taya&apos;s QR to pay, then <strong>Copy Text</strong>, <strong>Save PNG</strong>, or <strong>Share</strong> once settled.</p>
+          </section>
+        </div>
+
+        <div class="guide-footer">
+          <button type="button" id="guideBackBtn" class="btn-ghost guide-nav-btn" disabled>&larr; Back</button>
+          <div class="guide-footer-mid">
+            <span id="guideStepProgress" class="guide-step-progress" aria-live="polite">1 / 4</span>
+            <button type="button" id="guideSkipBtn" class="guide-skip-btn" data-close-dialog="guideDialog">Skip</button>
+          </div>
+          <button type="button" id="guideNextBtn" class="btn-primary btn-accent guide-nav-btn">Next &rarr;</button>
+        </div>
       </div>
     </div>
   </dialog>

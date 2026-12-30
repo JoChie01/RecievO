@@ -3454,11 +3454,52 @@ function openBillsDialog() {
   }
 }
 
+const GUIDE_STEP_COUNT = 4;
+let guideStepIndex = 0;
+
+function setGuideStep(nextIndex, options = {}) {
+  const clamped = ((Number(nextIndex) || 0) % GUIDE_STEP_COUNT + GUIDE_STEP_COUNT) % GUIDE_STEP_COUNT;
+  guideStepIndex = clamped;
+
+  for (let i = 0; i < GUIDE_STEP_COUNT; i += 1) {
+    const tab = document.getElementById(`guideTab-${i}`);
+    const panel = document.getElementById(`guidePanel-${i}`);
+    const active = i === clamped;
+    if (tab) {
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.tabIndex = active ? 0 : -1;
+      if (active && options.focusTab && typeof tab.focus === "function") {
+        tab.focus({ preventScroll: true });
+      }
+    }
+    if (panel) {
+      panel.hidden = !active;
+    }
+  }
+
+  const backBtn = document.getElementById("guideBackBtn");
+  const nextBtn = document.getElementById("guideNextBtn");
+  const skipBtn = document.getElementById("guideSkipBtn");
+  const progressEl = document.getElementById("guideStepProgress");
+
+  if (backBtn) backBtn.disabled = clamped === 0;
+  if (progressEl) progressEl.textContent = `${clamped + 1} / ${GUIDE_STEP_COUNT}`;
+  if (skipBtn) skipBtn.hidden = clamped === GUIDE_STEP_COUNT - 1;
+  if (nextBtn) {
+    nextBtn.textContent = clamped === GUIDE_STEP_COUNT - 1 ? "Got it" : "Next \u2192";
+  }
+  return clamped;
+}
+
 function openGuideDialog() {
   const dlg = document.getElementById("guideDialog");
   if (!dlg) return;
+  setGuideStep(0);
   if (!dlg.open && typeof dlg.showModal === "function") {
     dlg.showModal();
+    if (typeof dlg.focus === "function") {
+      dlg.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -3482,6 +3523,10 @@ function renderSquadDialogBody() {
 
   const live = isLiveMode();
   const writeDisabled = isLiveWriteBlocked();
+  const titleEl = document.getElementById("squadDialogTitle");
+  if (titleEl) {
+    titleEl.textContent = `Edit Squad (${state.participants.length})`;
+  }
 
   const rowsHtml = state.participants.map((p) => {
     const isTaya = p.id === state.tayaId;
@@ -3550,7 +3595,7 @@ function renderSquadDialogBody() {
 
   body.innerHTML = `
     <form id="squadAddForm" class="squad-manage-form" novalidate>
-      <label class="field-label" for="squadAddNameInput">Add latecomer</label>
+      <label class="field-label" for="squadAddNameInput">+ Add latecomer</label>
       <div class="member-input-row">
         <input
           id="squadAddNameInput"
@@ -3563,7 +3608,7 @@ function renderSquadDialogBody() {
           aria-invalid="${squadAddError ? "true" : "false"}"
           ${squadAddError ? 'aria-describedby="squadAddError"' : ""}
         >
-        <button type="submit" class="btn-primary btn-accent" ${writeDisabled ? "disabled" : ""}>Add</button>
+        <button type="submit" class="btn-primary btn-accent" ${writeDisabled ? "disabled" : ""}>+ Add</button>
       </div>
       ${squadAddError ? `<p id="squadAddError" class="field-error" role="alert">${escapeHtml(squadAddError)}</p>` : ""}
     </form>
@@ -5739,6 +5784,17 @@ function renderPendingTayaHandoffBannerHtml() {
   `;
 }
 
+function renderEditSquadButtonHtml(variant = "encode") {
+  const count = state.participants.length;
+  const usersSvg = `<svg class="squad-trigger-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
+  const disabledAttr = isLiveWriteBlocked() ? "disabled" : "";
+  if (variant === "settle") {
+    const pencilSvg = `<svg class="squad-trigger-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`;
+    return `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro squad-trigger-btn squad-trigger-compact" aria-label="Edit or add squad participants (${count})" ${disabledAttr}>${usersSvg}<span>Squad (<span class="tabular-count">${count}</span>)</span>${pencilSvg}</button>`;
+  }
+  return `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro squad-trigger-btn" aria-label="Edit or add squad participants (${count})" ${disabledAttr}>${usersSvg}<span>Edit Squad (<span class="tabular-count">${count}</span>)</span></button>`;
+}
+
 function renderTayaEntryStage() {
   const taya = getParticipant(state.tayaId);
   const tayaName = taya ? taya.name : "Taya";
@@ -5746,9 +5802,7 @@ function renderTayaEntryStage() {
   const showManageSquad = canManageSquad();
   const totals = computeBillTotals(state);
   const handoffBannerHtml = renderPendingTayaHandoffBannerHtml();
-  const squadBtnHtml = showManageSquad
-    ? `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro" ${isLiveWriteBlocked() ? "disabled" : ""}>+ Squad</button>`
-    : "";
+  const squadBtnHtml = showManageSquad ? renderEditSquadButtonHtml("encode") : "";
 
   const itemsListHtml = state.items.length === 0
     ? `
@@ -6933,8 +6987,8 @@ function renderClaimSettleStage(calc) {
   const headerActionsHtml = (showManageSquad || canEditBill)
     ? `
       <div class="stage-header-actions">
-        ${showManageSquad ? `<button type="button" id="openSquadModalBtn" class="btn-ghost btn-micro" ${isLiveWriteBlocked() ? "disabled" : ""}>+ Squad</button>` : ""}
-        ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost btn-micro">&larr; Edit Bill</button>` : ""}
+        ${showManageSquad ? renderEditSquadButtonHtml("settle") : ""}
+        ${canEditBill ? `<button type="button" id="backToEncodeBtn" class="btn-ghost btn-micro stage-back-btn">&larr; Edit Bill</button>` : ""}
       </div>
     `
     : "";
@@ -8548,7 +8602,86 @@ function initEventListeners() {
         resetSquadModalTransientState();
       });
     }
+    if (dlgId === "guideDialog") {
+      dlg.addEventListener("close", () => {
+        setGuideStep(0);
+      });
+    }
   });
+
+  const guideTablist = document.getElementById("guideTablist");
+  if (guideTablist) {
+    guideTablist.addEventListener("click", (event) => {
+      const tab = event.target.closest("button[data-guide-tab]");
+      if (!tab) return;
+      SoundFX.playClick();
+      setGuideStep(Number(tab.dataset.guideTab));
+    });
+    guideTablist.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        SoundFX.playClick();
+        setGuideStep(guideStepIndex + 1, { focusTab: true });
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        SoundFX.playClick();
+        setGuideStep(guideStepIndex - 1, { focusTab: true });
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        SoundFX.playClick();
+        setGuideStep(0, { focusTab: true });
+      } else if (event.key === "End") {
+        event.preventDefault();
+        SoundFX.playClick();
+        setGuideStep(GUIDE_STEP_COUNT - 1, { focusTab: true });
+      }
+    });
+  }
+
+  const guideBackBtn = document.getElementById("guideBackBtn");
+  if (guideBackBtn) {
+    guideBackBtn.addEventListener("click", () => {
+      if (guideStepIndex === 0) return;
+      SoundFX.playClick();
+      setGuideStep(guideStepIndex - 1);
+    });
+  }
+
+  const guideNextBtn = document.getElementById("guideNextBtn");
+  if (guideNextBtn) {
+    guideNextBtn.addEventListener("click", () => {
+      SoundFX.playClick();
+      if (guideStepIndex >= GUIDE_STEP_COUNT - 1) {
+        closeDialogById("guideDialog");
+        return;
+      }
+      setGuideStep(guideStepIndex + 1);
+    });
+  }
+
+  const guideStageWrap = document.getElementById("guideStageWrap");
+  if (guideStageWrap) {
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    guideStageWrap.addEventListener("touchstart", (event) => {
+      if (!event.touches || event.touches.length !== 1) return;
+      swipeStartX = event.touches[0].clientX;
+      swipeStartY = event.touches[0].clientY;
+    }, { passive: true });
+    guideStageWrap.addEventListener("touchend", (event) => {
+      if (!event.changedTouches || event.changedTouches.length !== 1) return;
+      const dx = event.changedTouches[0].clientX - swipeStartX;
+      const dy = event.changedTouches[0].clientY - swipeStartY;
+      if (Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+      if (dx < 0 && guideStepIndex < GUIDE_STEP_COUNT - 1) {
+        SoundFX.playClick();
+        setGuideStep(guideStepIndex + 1);
+      } else if (dx > 0 && guideStepIndex > 0) {
+        SoundFX.playClick();
+        setGuideStep(guideStepIndex - 1);
+      }
+    }, { passive: true });
+  }
 
   const authBody = document.getElementById("authDialogBody");
   if (authBody) {

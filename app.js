@@ -3454,7 +3454,7 @@ function openBillsDialog() {
   }
 }
 
-const GUIDE_STEP_COUNT = 4;
+const GUIDE_STEP_COUNT = 5;
 let guideStepIndex = 0;
 
 function setGuideStep(nextIndex, options = {}) {
@@ -5517,11 +5517,11 @@ function renderLobbyStage() {
             autocomplete="off"
             maxlength="28"
             value="${escapeHtml(memberDraft)}"
-            placeholder="e.g. Carlo, Mia, JM"
+            placeholder="Type a friend's name (e.g. Carlo)"
             aria-invalid="${memberFormError ? "true" : "false"}"
             ${memberFormError ? 'aria-describedby="memberFormError"' : ""}
           >
-          <button type="submit" id="addMemberBtn" class="btn-primary${needsMoreFriends ? " btn-accent" : ""}" ${isLiveWriteBlocked() ? "disabled" : ""}>Add Friend</button>
+          <button type="submit" id="addMemberBtn" class="btn-primary${needsMoreFriends ? " btn-accent" : ""}" ${isLiveWriteBlocked() ? "disabled" : ""}>+ Add</button>
         </div>
         ${memberFormError ? `<p id="memberFormError" class="field-error" role="alert">${escapeHtml(memberFormError)}</p>` : ""}
       </form>
@@ -5562,7 +5562,7 @@ function renderLobbyStage() {
           </svg>
         </div>
         <h2>No friends added yet</h2>
-        <p>Type a name above and tap <strong>Add Friend</strong>.</p>
+        <p>Type a name above and tap <strong>+ Add</strong>.</p>
         ${recentHtml}
       </div>
     `;

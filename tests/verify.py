@@ -95,15 +95,17 @@ def check_static_and_security() -> int:
     expect('id="guideDialog"' in html and 'id="guideDialogTitle"' in html and 'tabindex="-1"' in html, "index.html missing accessible #guideDialog modal with tabindex=-1")
     expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html and 'aria-label="Close guide"' in html, "#guideDialog must support close button (aria-label='Close guide') and light dismiss")
     guide_html = html[html.index('id="guideDialog"') : html.index('</dialog>', html.index('id="guideDialog"'))]
-    expect('role="tablist"' in guide_html and guide_html.count('role="tab"') == 4 and guide_html.count('role="tabpanel"') == 4, "#guideDialog must have WAI-ARIA tablist with 4 tabs and 4 tabpanels")
+    expect('role="tablist"' in guide_html and guide_html.count('role="tab"') == 5 and guide_html.count('role="tabpanel"') == 5, "#guideDialog must have WAI-ARIA tablist with 5 tabs and 5 tabpanels")
     for req_token in [
-        "1. Squad", "2. Taya", "3. Receipt", "4. Settle",
+        ">Modes</button>", ">Squad</button>", ">Taya</button>", ">Receipt</button>", ">Settle</button>",
         "guideBackBtn", "guideStepProgress", "guideSkipBtn", "guideNextBtn",
+        "Use As-Is", "NO LOGIN", "Go Live", "MULTI-PHONE",
+        "guide-mini-input", "+ Add",
         "JM", "Carlo", "Mia", "Libre", "TAYA", "Exempt (Libre)",
         "Sizzling Sisig", "&#8369;320.00", "2&times; Qty Slots",
         "Barkada Platter", "&#8369;680.00", "Shared Split", "&divide; 3 friends",
         "+10% Service Charge", "&#8369;0.00 left", "ALL SETTLED",
-        "Offline Pass-Around", "Live Room QR",
+        "Scan QR", "Copy Text", "Save PNG", "Share", "1 / 5",
     ]:
         expect(req_token in guide_html, f"#guideDialog missing visual walkthrough token: {req_token}")
     for preview_part in guide_html.split('class="guide-preview-frame"')[1:]:
@@ -174,7 +176,7 @@ def check_static_and_security() -> int:
     for eyebrow in ["01 &middot; SQUAD", "02 &middot; TAYA", "03 &middot; ENCODE", "04 &middot; SETTLE"]:
         expect(eyebrow in app, f"app.js missing step eyebrow: {eyebrow}")
     expect("stage-header-bar" not in app and "lobby-header-top" not in app, "Old pinched single-row header classes must be replaced by two-row .stage-header")
-    expect('placeholder="e.g. Carlo, Mia, JM"' in app, "app.js missing concrete Lobby member placeholder")
+    expect('placeholder="Type a friend\'s name (e.g. Carlo)"' in app and '>+ Add</button>' in app, "app.js missing clear Lobby friend placeholder or + Add button")
     guide_fn_body = app[app.index("const GUIDE_STEP_COUNT =") : app.index("/* --- Scoped Add / Manage Squad Modal")]
     for forbidden_call in ["ONBOARDED_KEY", "markOnboarded", "splashOverlay", "openLandingView", "render(", "saveSession"]:
         expect(forbidden_call not in guide_fn_body, f"guide dialog helpers must be non-destructive (found {forbidden_call})")
@@ -254,6 +256,9 @@ def check_static_and_security() -> int:
         ("guide exempt badge", "#4c4942", "#e7e2d7"),
         ("guide exempt name", "#57534a", "#f3f0e9"),
         ("guide dark settled pill", "#34d389", "#1c1b19"),
+        ("guide live dark badge", "#ffb8a0", "#432016"),
+        ("guide live dark desc", "#e4dfd4", "#1c1b19"),
+        ("guide mini add btn", "#ffffff", "#c83d13"),
         ("guide inactive tab", "#4c4942", "#f0ede5"),
         ("guide active tab", "#f8f6f1", "#151514"),
     ]
@@ -827,7 +832,7 @@ test("U17 Latecomer math, refund recalculation, removal guardrails & Host-only s
   authUser = null;
 }});
 
-test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly through all 4 visual slides", () => {{
+test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly through all 5 visual slides", () => {{
   var opened = 0;
   var closed = 0;
   var dlgFocused = 0;
@@ -845,7 +850,7 @@ test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly th
       focus: function() {{ this.focused += 1; }}
     }};
   }}
-  for (var i = 0; i < 4; i++) {{
+  for (var i = 0; i < 5; i++) {{
     elems["guideTab-" + i] = makeMockEl("guideTab-" + i);
     elems["guidePanel-" + i] = makeMockEl("guidePanel-" + i);
   }}
@@ -877,33 +882,33 @@ test("U18 openGuideDialog & setGuideStep are non-destructive and step cleanly th
     openGuideDialog();
     eq(opened, 1, "guideDialog opened via showModal");
     eq(dlgFocused, 1, "dialog container focused so close button avoids stuck focus ring");
-    eq(elems.guideBackBtn.disabled, true, "Back disabled on step 1");
-    eq(elems.guideStepProgress.textContent, "1 / 4");
-    eq(elems.guideSkipBtn.hidden, false, "Skip visible on step 1");
+    eq(elems.guideBackBtn.disabled, true, "Back disabled on tab 1 (Modes)");
+    eq(elems.guideStepProgress.textContent, "1 / 5");
+    eq(elems.guideSkipBtn.hidden, false, "Skip visible on tab 1");
     eq(elems.guideNextBtn.textContent, "Next \u2192");
     eq(elems["guidePanel-0"].hidden, false);
     eq(elems["guidePanel-1"].hidden, true);
     eq(elems["guideTab-0"].attrs["aria-selected"], "true");
 
-    // Step forward via setGuideStep with keyboard focusTab
-    setGuideStep(3, {{ focusTab: true }});
-    eq(elems["guideTab-3"].focused, 1, "keyboard tab switch moves focus");
+    // Step forward to final tab (Settle) via setGuideStep with keyboard focusTab
+    setGuideStep(4, {{ focusTab: true }});
+    eq(elems["guideTab-4"].focused, 1, "keyboard tab switch moves focus");
     eq(elems.guideBackBtn.disabled, false);
-    eq(elems.guideStepProgress.textContent, "4 / 4");
-    eq(elems.guideSkipBtn.hidden, true, "Skip hidden on final step");
-    eq(elems.guideNextBtn.textContent, "Got it", "Next becomes Got it on step 4");
-    eq(elems["guidePanel-3"].hidden, false);
+    eq(elems.guideStepProgress.textContent, "5 / 5");
+    eq(elems.guideSkipBtn.hidden, true, "Skip hidden on final tab");
+    eq(elems.guideNextBtn.textContent, "Got it", "Next becomes Got it on tab 5");
+    eq(elems["guidePanel-4"].hidden, false);
     eq(elems["guidePanel-0"].hidden, true);
 
-    // Wraparound via ArrowRight from Step 4 -> Step 1
-    setGuideStep(4);
-    eq(elems.guideStepProgress.textContent, "1 / 4");
+    // Wraparound via ArrowRight from Tab 5 -> Tab 1 (Modes)
+    setGuideStep(5);
+    eq(elems.guideStepProgress.textContent, "1 / 5");
 
-    // Calling openGuideDialog while already open stays safe and resets to Step 1
+    // Calling openGuideDialog while already open stays safe and resets to Tab 1
     setGuideStep(2);
     openGuideDialog();
     eq(opened, 1, "already-open guideDialog does not re-call showModal");
-    eq(elems.guideStepProgress.textContent, "1 / 4", "openGuideDialog resets to step 1");
+    eq(elems.guideStepProgress.textContent, "1 / 5", "openGuideDialog resets to tab 1");
 
     // Dismissing leaves onboarded flag & active receipt completely untouched
     mockGuide.close();

@@ -1126,7 +1126,7 @@ button:disabled {
   font-weight: 700;
 }
 
-/* Non-Destructive 4-Step Visual Annotated Guide Modal */
+/* Non-Destructive 5-Step Visual Annotated Guide Modal */
 .guide-dialog:focus {
   outline: none;
 }
@@ -1147,8 +1147,8 @@ button:disabled {
 
 .guide-tablist {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
   padding: 4px;
   border-radius: var(--radius-md);
   background: var(--surface-paper-tint);
@@ -1157,13 +1157,13 @@ button:disabled {
 
 .guide-tab {
   min-height: 40px;
-  padding: 0 4px;
+  padding: 0 2px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-secondary);
   font-family: var(--font-display);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
   line-height: 1.1;
   white-space: nowrap;
@@ -1542,34 +1542,142 @@ button:disabled {
   color: var(--ink-on-dark-muted);
 }
 
-.guide-mode-strip {
+.guide-modes-compare {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: 8px;
 }
 
-.guide-mode-chip {
+@media (max-width: 400px) {
+  .guide-modes-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
+.guide-compare-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 9px;
+  gap: 4px;
+  padding: 10px 11px;
   border-radius: var(--radius-sm);
-  background: var(--surface-paper-elevated);
   border: 1px solid var(--border-strong);
 }
 
-.guide-mode-chip-title {
-  font-size: 0.76rem;
-  font-weight: 700;
+.guide-compare-card.is-offline {
+  background: var(--surface-paper-elevated);
   color: var(--ink-primary);
-  line-height: 1.2;
 }
 
-.guide-mode-chip-sub {
+.guide-compare-card.is-live {
+  background: var(--surface-card-dark);
+  color: var(--ink-on-dark);
+  border-color: rgba(248, 246, 241, 0.14);
+}
+
+.guide-compare-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.guide-compare-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.guide-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-orange);
+  flex-shrink: 0;
+}
+
+.guide-compare-sub {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.guide-compare-card.is-live .guide-compare-sub {
+  color: var(--ink-on-dark-muted);
+}
+
+.guide-compare-desc {
+  font-size: 0.79rem;
+  line-height: 1.38;
+  color: var(--ink-secondary);
+}
+
+.guide-compare-card.is-live .guide-compare-desc {
+  color: #e4dfd4;
+}
+
+.guide-badge.is-live-dark {
+  background: #432016;
+  color: #ffb8a0;
+  border: 1px solid rgba(255, 184, 160, 0.3);
+}
+
+.guide-mini-input-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.guide-mini-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-paper-elevated);
+  color: var(--ink-primary);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.guide-mini-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-orange-btn);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.guide-export-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.guide-export-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-paper-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
   font-family: var(--font-mono);
   font-size: 0.68rem;
-  color: var(--ink-secondary);
-  line-height: 1.25;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .guide-explanation {

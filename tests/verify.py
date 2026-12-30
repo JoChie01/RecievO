@@ -92,6 +92,13 @@ def check_static_and_security() -> int:
     expect('id="helpGuideBtn"' not in html and 'id="loadDemoBtn"' not in html and 'landingDemo' not in html, "Demo buttons and top-bar help clutter must be removed from index.html")
     expect('id="toastRegion"' in html and 'popover="manual"' in html, "index.html toastRegion must use popover=\"manual\" to render above modal dialogs")
     expect('id="squadDialog"' in html and 'id="squadDialogBody"' in html, "index.html missing #squadDialog modal")
+    expect("localStorage.setItem(RECENT_KEY" not in app and "localStorage.getItem(RECENT_KEY" not in app, "app.js must not read/write deprecated RECENT_KEY (single source of truth is ARCHIVE_KEY)")
+    expect("cleanupLegacyRecentKey();" in app and "data-recent-delete-id=" in app and 'aria-label="Delete saved receipt"' in app, "app.js missing legacy recent cleanup or Lobby delete button")
+    for dlg_id in ["billsDialog", "qrDialog", "authDialog", "inviteDialog", "guideDialog"]:
+        expect(re.search(rf'id="{dlg_id}"[^>]*tabindex="-1"', html) is not None, f"#{dlg_id} should have tabindex='-1' so click opens do not focus close button")
+    expect(".thermal-dialog:focus {" in css and ".dialog-close-btn:focus:not(:focus-visible)" in css, "styles.css missing dialog :focus-visible guards")
+    expect("data-recent-delete-id" in app and "handleDeleteArchivedBill(delBtn.dataset.recentDeleteId" in app, "Lobby delete must reuse handleDeleteArchivedBill")
+    expect("renderBillsDialogBody();\n    }\n    render();" in app, "handleDeleteArchivedBill must re-render both #billsDialog and Lobby")
     expect('id="guideDialog"' in html and 'id="guideDialogTitle"' in html and 'tabindex="-1"' in html, "index.html missing accessible #guideDialog modal with tabindex=-1")
     expect('data-close-dialog="guideDialog"' in html and 'closedby="any"' in html and 'aria-label="Close guide"' in html, "#guideDialog must support close button (aria-label='Close guide') and light dismiss")
     guide_html = html[html.index('id="guideDialog"') : html.index('</dialog>', html.index('id="guideDialog"'))]
@@ -328,6 +335,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
     guide_dialog_block = app_src[app_src.index("const GUIDE_STEP_COUNT =") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
     squad_btn_block = app_src[app_src.index("function renderEditSquadButtonHtml(") : app_src.index("function renderTayaEntryStage(")]
+    archive_block = app_src[app_src.index("function cleanupLegacyRecentKey()") : app_src.index("  load(options = {}) {")] + "};"
     onboard_keys_block = app_src[app_src.index("const STORAGE_KEY =") : app_src.index("const MAX_QR_FILE_BYTES =")]
     onboard_block = app_src[app_src.index("function hasOnboarded(") : app_src.index("function openLandingView(")]
 
@@ -438,6 +446,7 @@ var state = null;
 function isLiveWriteBlocked() {{ return false; }}
 {squad_btn_block}
 {onboard_keys_block}
+{archive_block}
 {reset_block}
 {onboard_block}
 {auth_cb_block}
@@ -691,7 +700,7 @@ test("U14 shouldShowLandingOnBoot enforces strict first-visit & URL/storage/auth
     localStorage.setItem(k, '{{"id":"b1"}}');
     eq(shouldShowLandingOnBoot("", ""), false, "should bypass for " + k);
   }});
-  ["receivo_v1_4_archive", "receivo_v1_2_archive", "receivo_v1_4_recent"].forEach(function(k) {{
+  ["receivo_v1_4_archive", "receivo_v1_2_archive"].forEach(function(k) {{
     resetStore();
     localStorage.setItem(k, '[{{"id":"b1"}}]');
     eq(shouldShowLandingOnBoot("", ""), false, "should bypass for " + k);
@@ -964,6 +973,43 @@ test("U19 Edit Squad button labels & counts update dynamically on Encode and Cla
   var enc4 = renderEditSquadButtonHtml("encode");
   var set4 = renderEditSquadButtonHtml("settle");
   ok(enc4.indexOf(">4<") !== -1 && set4.indexOf(">4<") !== -1, "Count updates dynamically to 4");
+}});
+
+test("U20 Single-source-of-truth local history unifies archive & recent, cleans ghosts, and syncs deletes", () => {{
+  ["receivo_v1_4_archive", "receivo_v1_2_archive", "receivo_v1_4_recent"].forEach(function(k) {{
+    localStorage.removeItem(k);
+  }});
+
+  // 1. Orphaned legacy receivo_v1_4_recent ghost entry (#RCV-WPE2) is ignored & cleaned up
+  localStorage.setItem("receivo_v1_4_recent", JSON.stringify([{{ id: "ghost_1", roomCode: "RCV-WPE2", title: "Ghost Bill" }}]));
+  eq(localStorageAdapter.loadRecent().length, 0, "loadRecent never reads deprecated receivo_v1_4_recent");
+  cleanupLegacyRecentKey();
+  eq(localStorage.getItem("receivo_v1_4_recent"), null, "legacy receivo_v1_4_recent removed on cleanup");
+
+  // 2. archiveRecent writes directly to receivo_v1_4_archive with autoSaved=true
+  var s1 = makeSession({{ id: "bill_a", roomCode: "RCV-AAA1", title: "Samgyup Night", items: [{{ id: "i1", name: "Beef", qty: 1, price: 500, splitMode: "shared", claims: [] }}] }});
+  eq(localStorageAdapter.archiveRecent(s1), true);
+  eq(localStorage.getItem("receivo_v1_4_recent"), null, "archiveRecent never recreates receivo_v1_4_recent");
+  eq(localStorageAdapter.loadArchive().length, 1);
+  eq(localStorageAdapter.loadArchive()[0].autoSaved, true);
+  eq(localStorageAdapter.loadRecent().length, 1);
+  eq(localStorageAdapter.loadRecent()[0].roomCode, "RCV-AAA1");
+
+  // 3. Deduplicates by id / roomCode, caps archive at 20, and loadRecent shows top 3 newest-first
+  for (var i = 0; i < 24; i++) {{
+    localStorageAdapter.archiveRecent(makeSession({{ id: "bill_" + i, roomCode: "RCV-B" + String(i).padStart(3, "0"), title: "Bill " + i }}));
+  }}
+  var dup = makeSession({{ id: "bill_dup", roomCode: "RCV-B023", title: "Updated Bill 23" }});
+  localStorageAdapter.archiveRecent(dup);
+  eq(localStorageAdapter.loadArchive().length, 20, "archive capped at 20");
+  eq(localStorageAdapter.loadArchive()[0].title, "Updated Bill 23", "deduped by roomCode and sorted newest-first");
+  eq(localStorageAdapter.loadRecent().length, 3, "Lobby recent capped at top 3");
+
+  // 4. Deleting from archive drops both archive and Lobby recent immediately to 0
+  localStorageAdapter.saveArchive([]);
+  eq(localStorageAdapter.loadArchive().length, 0);
+  eq(localStorageAdapter.loadRecent().length, 0);
+  eq(localStorage.getItem("receivo_v1_4_recent"), null);
 }});
 
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===

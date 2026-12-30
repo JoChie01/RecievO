@@ -345,7 +345,7 @@ function makeSession(overrides = {}) {
 // 19. normalize() clamps over-claimed qty slots and deduplicates duplicate claimers
 {
   const normStart = src.indexOf("function makeId(");
-  const normEnd = src.indexOf("let state = normalize(");
+  const normEnd = src.indexOf("function runOneTimeReleaseReset(");
   assert.ok(normStart !== -1 && normEnd > normStart, "Could not locate normalize block");
   const ctxNorm = vm.createContext({
     URL,

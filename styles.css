@@ -252,6 +252,18 @@ button:disabled {
   max-width: none;
 }
 
+.role-bar.is-viewer-hidden {
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  padding: 5px 6px;
+  gap: 4px;
+  justify-content: center;
+}
+
+.role-bar.is-viewer-hidden .role-viewer {
+  display: none;
+}
+
 .role-select {
   appearance: none;
   -webkit-appearance: none;
@@ -867,11 +879,16 @@ button:disabled {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 12px;
-  padding: 24px 16px;
+  gap: 8px;
+  padding: 18px 14px;
   border: 1px dashed var(--rule-dashed);
   border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.55);
+}
+
+.empty-slip.is-compact {
+  padding: 14px 12px;
+  gap: 6px;
 }
 
 .empty-slip-icon {
@@ -1077,38 +1094,80 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* Quiet Multi-Phone Hint Below Squad / Empty State */
+.lobby-live-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.lobby-live-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-display);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lobby-live-link:hover {
+  color: var(--accent-orange-text);
+}
+
+.lobby-live-link:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.lobby-live-link:focus-visible {
+  outline: 2px solid var(--accent-orange);
+  outline-offset: 2px;
+}
+
 /* Lobby Stage How It Works Pill */
 .how-it-works-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
-  padding: 6px 10px 6px 12px;
-  border: 1px solid var(--border-strong);
+  min-height: 38px;
+  padding: 5px 9px 5px 11px;
+  border: 1px solid var(--border-hairline);
   border-radius: 999px;
-  background: var(--surface-paper-elevated);
-  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--ink-secondary);
   font-family: var(--font-display);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) ease;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease;
 }
 
 .how-it-works-pill:hover {
   background: var(--surface-paper-tint);
-  border-color: rgba(21, 21, 20, 0.34);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .how-it-works-pill:active {
   transform: scale(0.97);
 }
 
+.how-it-works-pill:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .how-it-works-pill:focus-visible {
-  outline: 2px solid var(--accent-orange-btn);
+  outline: 2px solid var(--accent-orange);
   outline-offset: 2px;
 }
 
@@ -1181,6 +1240,10 @@ button:disabled {
   color: var(--ink-on-dark);
 }
 
+.guide-tab:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .guide-tab:focus-visible {
   outline: 2px solid var(--accent-orange);
   outline-offset: 2px;
@@ -1211,9 +1274,9 @@ button:disabled {
 .guide-preview-frame {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: var(--radius-md);
+  gap: 8px;
+  padding: 8px;
+  border-radius: 16px;
   background: var(--surface-paper-tint);
   border: 1px dashed var(--rule-dashed);
 }
@@ -1548,7 +1611,7 @@ button:disabled {
   gap: 8px;
 }
 
-@media (max-width: 400px) {
+@media (max-width: 419px) {
   .guide-modes-compare {
     grid-template-columns: 1fr;
   }
@@ -1557,9 +1620,10 @@ button:disabled {
 .guide-compare-card {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
-  padding: 10px 11px;
-  border-radius: var(--radius-sm);
+  padding: 12px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
 }
 
@@ -1569,26 +1633,21 @@ button:disabled {
 }
 
 .guide-compare-card.is-live {
-  background: var(--surface-card-dark);
+  background: var(--surface-desk);
   color: var(--ink-on-dark);
-  border-color: rgba(248, 246, 241, 0.14);
-}
-
-.guide-compare-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  border-color: rgba(248, 246, 241, 0.16);
 }
 
 .guide-compare-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin-top: 2px;
   font-family: var(--font-display);
-  font-size: 0.88rem;
+  font-size: 0.96rem;
   font-weight: 700;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .guide-live-dot {
@@ -1601,29 +1660,29 @@ button:disabled {
 
 .guide-compare-sub {
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 500;
   color: var(--ink-muted);
 }
 
 .guide-compare-card.is-live .guide-compare-sub {
-  color: var(--ink-on-dark-muted);
+  color: #c5bfb4;
 }
 
 .guide-compare-desc {
-  font-size: 0.79rem;
-  line-height: 1.38;
+  font-size: 0.82rem;
+  line-height: 1.4;
   color: var(--ink-secondary);
 }
 
 .guide-compare-card.is-live .guide-compare-desc {
-  color: #e4dfd4;
+  color: #ece8de;
 }
 
 .guide-badge.is-live-dark {
-  background: #432016;
-  color: #ffb8a0;
-  border: 1px solid rgba(255, 184, 160, 0.3);
+  background: #3d1c11;
+  color: #ffc7b3;
+  border: 1px solid rgba(255, 199, 179, 0.45);
 }
 
 .guide-mini-input-row {
@@ -1694,7 +1753,7 @@ button:disabled {
 
 .guide-footer {
   display: grid;
-  grid-template-columns: minmax(78px, auto) 1fr minmax(92px, auto);
+  grid-template-columns: minmax(84px, auto) 1fr minmax(88px, auto);
   align-items: center;
   gap: 8px;
   padding-top: 10px;
@@ -1708,47 +1767,27 @@ button:disabled {
   white-space: nowrap;
 }
 
+.guide-nav-btn.is-hidden-step {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.guide-nav-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .guide-nav-btn:disabled {
   opacity: 0.45;
   color: var(--ink-secondary);
 }
 
-.guide-footer-mid {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
 .guide-step-progress {
+  text-align: center;
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   font-weight: 600;
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
-}
-
-.guide-skip-btn {
-  min-height: 36px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-family: var(--font-display);
-  font-size: 0.78rem;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.guide-skip-btn:hover {
-  color: var(--ink-primary);
-}
-
-.guide-skip-btn:focus-visible {
-  outline: 2px solid var(--accent-orange);
-  outline-offset: 2px;
 }
 
 .text-input {
@@ -4035,7 +4074,7 @@ button:disabled {
 }
 
 /* ==========================================================================
-   Pinned RCV-85S Printer Dock (2-Layer Throat + designC Shredder Blade)
+   Pinned Receipt Printer Dock (2-Layer Throat + designC Shredder Blade)
    ========================================================================== */
 
 /* Layer 1 (z: 15, behind paper): Vintage cream back shell + jet-black paper throat */
@@ -4163,33 +4202,24 @@ button:disabled {
   justify-content: space-between;
   gap: 10px;
   min-height: 40px;
-  padding: 0 2px 0 6px;
+  padding: 0 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .dock-status-group {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
-}
-
-.dock-model {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--ink-muted);
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(21, 21, 20, 0.07);
-  flex-shrink: 0;
+  overflow: hidden;
 }
 
 .dock-status {
   margin: 0;
+  min-width: 0;
   font-family: var(--font-display);
-  font-size: 0.86rem;
+  font-size: 0.85rem;
   font-weight: 600;
   color: var(--ink-primary);
   white-space: nowrap;
@@ -4346,10 +4376,6 @@ button:disabled {
   }
 
   .dock-tab[aria-selected="true"] .dock-tab-label {
-    display: none;
-  }
-
-  .dock-model {
     display: none;
   }
 }

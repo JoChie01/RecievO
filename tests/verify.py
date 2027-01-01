@@ -302,7 +302,10 @@ def check_static_and_security() -> int:
         "styles.css missing :focus-visible guards on dialog close, guide tabs, and How it works pill",
     )
     expect(".dock-model" not in css, "Removed .dock-model styles must be cleaned from styles.css")
-    expect(".how-it-works-pill" in css and ".stage-header-row" in css and ".stage-eyebrow-dot" in css and ".subcopy-anchor" in css, "styles.css missing two-row header, eyebrow, or How it works pill styles")
+    expect(".how-it-works-pill" in css and ".stage-header-row" in css and ".stage-eyebrow" in css and ".subcopy-anchor" in css, "styles.css missing two-row header, eyebrow, or How it works pill styles")
+    for removed_dot in ["stage-eyebrow-dot", "go-live-dot", "role-led", "live-status-dot"]:
+        expect(removed_dot not in html and removed_dot not in css and removed_dot not in app, f"Removed decorative dot class still present: {removed_dot}")
+    expect(".toast::before" not in css, "Removed decorative toast dot must not be present in styles.css")
 
     # WCAG AA contrast checks for muted helper text & guide visual preview elements
     muted_pairs = [

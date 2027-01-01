@@ -4739,7 +4739,7 @@ function renderClaimSeatStage() {
   return `
     <div class="claim-seat-card">
       <div class="claim-seat-header">
-        <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>LIVE ROOM</span>
+        <span class="stage-eyebrow">LIVE ROOM</span>
         <h1 class="stage-heading">Claim Your Seat</h1>
         <p class="stage-subcopy">Joining <strong class="subcopy-anchor">${escapeHtml(info.title || "Barkada Receipt")}</strong> &middot; no login needed.</p>
       </div>
@@ -5531,7 +5531,6 @@ function isSessionSettled(session = state, calc = null) {
 
 function renderRoleBar(calc = null) {
   const roleBar = document.getElementById("roleBar");
-  const led = document.getElementById("roleLed");
   const roleLabel = document.getElementById("roleLabel");
   const selectWrap = document.getElementById("roleSelectWrap");
   const select = document.getElementById("viewerSelect");
@@ -5543,14 +5542,6 @@ function renderRoleBar(calc = null) {
   const muteBtn = document.getElementById("muteBtn");
 
   const viewer = getParticipant(state.activeViewerId);
-  if (!viewer) {
-    led.dataset.role = "empty";
-  } else if (viewer.id === state.tayaId) {
-    led.dataset.role = "taya";
-  } else {
-    led.dataset.role = "member";
-  }
-
   const live = isLiveMode();
   const isSettledOffline = !live && !pendingJoinLookup && isSessionSettled(state, calc);
   const hideViewerSelector = live || state.currentStep === "lobby" || state.participants.length === 0;
@@ -5558,7 +5549,6 @@ function renderRoleBar(calc = null) {
     roleBar.classList.toggle("is-settled-offline", isSettledOffline);
     roleBar.classList.toggle("is-viewer-hidden", !live && hideViewerSelector);
   }
-  if (led) led.hidden = !live && hideViewerSelector;
   if (roleLabel) roleLabel.hidden = hideViewerSelector;
   if (selectWrap) selectWrap.hidden = hideViewerSelector;
   if (liveSeatBadge) {
@@ -5711,7 +5701,7 @@ function renderLobbyStage() {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>01 &middot; SQUAD</span>
+          <span class="stage-eyebrow">01 &middot; SQUAD</span>
           <h1 class="stage-heading">Lobby</h1>
         </div>
         <div class="stage-header-actions">
@@ -5888,7 +5878,7 @@ function renderRouletteStage() {
       <header class="stage-header">
         <div class="stage-header-row">
           <div class="stage-title-stack">
-            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+            <span class="stage-eyebrow">02 &middot; TAYA</span>
             <h1 class="stage-heading">Taya Assigned</h1>
           </div>
         </div>
@@ -5980,7 +5970,7 @@ function renderRouletteStage() {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+          <span class="stage-eyebrow">02 &middot; TAYA</span>
           <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
         </div>
       </div>
@@ -6114,7 +6104,7 @@ function renderTayaEntryStage() {
       <header class="stage-header">
         <div class="stage-header-row">
           <div class="stage-title-stack">
-            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+            <span class="stage-eyebrow">03 &middot; ENCODE</span>
             <h1 class="stage-heading">Receipt Preview</h1>
           </div>
           ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
@@ -6156,7 +6146,7 @@ function renderTayaEntryStage() {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+          <span class="stage-eyebrow">03 &middot; ENCODE</span>
           <h1 class="stage-heading">Encode Receipt</h1>
         </div>
         ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
@@ -7283,7 +7273,7 @@ function renderClaimSettleStage(calc) {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>04 &middot; SETTLE</span>
+          <span class="stage-eyebrow">04 &middot; SETTLE</span>
           <h1 class="stage-heading">${stageHeadingText}</h1>
         </div>
         ${headerActionsHtml}

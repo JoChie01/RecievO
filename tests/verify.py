@@ -185,10 +185,25 @@ def check_static_and_security() -> int:
     expect((ROOT / "supabase" / "migration_v2_2_hardening.sql").exists(), "Missing supabase/migration_v2_2_hardening.sql")
     expect((ROOT / "supabase" / "migration_v2_3_late_participants.sql").exists(), "Missing supabase/migration_v2_3_late_participants.sql")
     expect((ROOT / "supabase" / "migration_v2_4_price_limits.sql").exists(), "Missing supabase/migration_v2_4_price_limits.sql")
+    expect((ROOT / "supabase" / "migration_v2_5_zero_share_confirm.sql").exists(), "Missing supabase/migration_v2_5_zero_share_confirm.sql")
+    mig25 = (ROOT / "supabase" / "migration_v2_5_zero_share_confirm.sql").read_text(encoding="utf-8")
+    for req_sql in [
+        "zero_share_confirmed_sig",
+        "rooms_guard_zero_share_confirm",
+        "clear_room_zero_share_confirm",
+        "item_claims_clear_zero_share_confirm",
+        "items_clear_zero_share_confirm",
+        "participants_clear_zero_share_confirm",
+    ]:
+        expect(req_sql in mig25, f"migration_v2_5_zero_share_confirm.sql missing {req_sql}")
     expect("items_price_max_chk" in (ROOT / "supabase" / "migration_v2_4_price_limits.sql").read_text(encoding="utf-8"), "migration_v2_4_price_limits.sql missing items_price_max_chk")
     expect("const MAX_ITEM_PRICE = 1000000;" in app and "const MAX_ITEM_QTY = 1000;" in app, "app.js missing MAX_ITEM_PRICE / MAX_ITEM_QTY constants")
     expect("Whole numbers only" in app and "Capped at bill subtotal." in app and "0%\\u2013100% max." in app, "app.js missing visible inline blur validation notes")
     expect("roundingSurplus" in app and "squadSharesTotal" in app and "coveredByPromo" in app, "app.js missing dynamic rounding surplus or coveredByPromo logic")
+    expect("needsZeroShareConfirm" in app and "settledReady" in app and "confirmZeroShareBtn" in app and "setZeroShareConfirmedSig" in app, "app.js missing Fix #1 zero-share confirmation guard or DB persistence call")
+    expect("LIVE_ZERO_SHARE_CONFIRM_KEY" not in app and "liveZeroShareConfirmCache" not in app, "app.js must store Live Room zero-share confirmation in Supabase, not sessionStorage")
+    expect("setZeroShareConfirmedSig" in supa and "isMissingZeroShareColumnError" in supa, "supabase-client.js missing setZeroShareConfirmedSig or pre-migration column fallback")
+    expect(".zero-share-confirm-card" in css and ".zero-share-confirm-btn" in css, "styles.css missing .zero-share-confirm-card styles")
     expect("Rounded up \\u20B10.01" not in app, "app.js must not hardcode Rounded up ₱0.01")
     expect("host_add_participant" in schema and "host_rename_participant" in schema and "host_remove_unclaimed_participant" in schema, "schema.sql missing late-participant Host RPCs")
     expect("getParticipantRemovalGuard" in app and "canManageSquad" in app and "openSquadDialog" in app and "openSquadModalBtn" in app, "app.js missing Manage Squad modal & removal guards")
@@ -316,6 +331,7 @@ def check_static_and_security() -> int:
         ("field validation note on paper", "#9f300c", "#f8f6f1"),
         ("field validation note on tinted panel", "#9f300c", "#f0ede5"),
         ("png pending banner", "#9f300c", "#fff1e8"),
+        ("zero-share confirm title", "#8a4b04", "#fff7ed"),
         ("guide libre badge", "#146c42", "#e5f4ec"),
         ("guide exempt badge", "#4c4942", "#e7e2d7"),
         ("guide exempt name", "#57534a", "#f3f0e9"),
@@ -1123,6 +1139,92 @@ test("U21 Dynamic rounding surplus, promo-covered zero-total state, and MAX_ITEM
   eq(absurd.discountValue, 1000000);
 }});
 
+test("U22 Zero-share confirmation blocks premature settled state, resets on claim changes & works in Live Rooms", () => {{
+  // 1. Repro: 3 people, ₱600 shared platter, Taya claims alone -> NOT settled until confirmed
+  var s = makeSession({{
+    participants: [
+      {{ id: "p1", name: "Alex", isLibre: false }},
+      {{ id: "p2", name: "Ben", isLibre: false }},
+      {{ id: "p3", name: "Cara", isLibre: false }}
+    ],
+    items: [{{
+      id: "i1", name: "Platter", qty: 1, price: 600, splitMode: "shared",
+      claims: [{{ participantId: "p1", slots: 1 }}]
+    }}]
+  }});
+  var c1 = calculateShares(s);
+  eq(c1.zeroShareMembers.length, 2);
+  eq(formatZeroSharePrompt(c1.zeroShareMembers), "Ben and Cara have no items. Is that right?");
+  eq(c1.needsZeroShareConfirm, true);
+  eq(c1.settledReady, false);
+  eq(isSessionSettled(s, c1), false);
+
+  // 2. Confirm current claims -> becomes settled
+  s.zeroShareConfirmedSig = c1.claimsSignature;
+  normalize(s);
+  var c2 = calculateShares(s);
+  eq(c2.needsZeroShareConfirm, false);
+  eq(c2.settledReady, true);
+  eq(isSessionSettled(s, c2), true);
+
+  // 3. Any claim change invalidates confirmation (even if toggled back to original claims)
+  s.items[0].claims.push({{ participantId: "p2", slots: 1 }});
+  normalize(s);
+  eq(s.zeroShareConfirmedSig, null, "claim change clears confirmation");
+  s.items[0].claims = [{{ participantId: "p1", slots: 1 }}];
+  normalize(s);
+  var c3 = calculateShares(s);
+  eq(c3.needsZeroShareConfirm, true, "asks again after claims toggled back");
+  eq(isSessionSettled(s, c3), false);
+
+  // 4. Live Room refresh simulation: preserves confirmation while claims match, clears when remote claim changes
+  var liveFresh = makeSession({{
+    sessionMode: "cloud-room",
+    liveRoomId: "room-live-99",
+    participants: [
+      {{ id: "p1", name: "Alex", isLibre: false }},
+      {{ id: "p2", name: "Ben", isLibre: false }},
+      {{ id: "p3", name: "Cara", isLibre: false }}
+    ],
+    items: [{{
+      id: "i1", name: "Platter", qty: 1, price: 600, splitMode: "shared",
+      claims: [{{ participantId: "p1", slots: 1 }}]
+    }}]
+  }});
+  var liveSig = calculateShares(liveFresh).claimsSignature;
+  liveFresh.zeroShareConfirmedSig = liveSig;
+  normalize(liveFresh);
+  eq(isSessionSettled(liveFresh), true, "Live Room stays settled when remote claims unchanged");
+
+  // Remote friend claims an item -> fresh payload has different claims -> normalize clears confirmation
+  liveFresh.items[0].claims.push({{ participantId: "p3", slots: 1 }});
+  normalize(liveFresh);
+  eq(liveFresh.zeroShareConfirmedSig, null, "Live Room clears confirmation on remote claim change");
+  eq(isSessionSettled(liveFresh), false);
+
+  // 5. Large bill signature (40 UUID members x 100 shared items) stays fixed-length < 100 chars and detects any single claim change
+  var bigParts = [];
+  for (var bp = 0; bp < 40; bp += 1) {{
+    bigParts.push({{ id: "00000000-0000-4000-8000-" + String(bp + 1).padStart(12, "0"), name: "M" + (bp + 1), isLibre: false }});
+  }}
+  var bigItems = [];
+  for (var bi = 0; bi < 100; bi += 1) {{
+    var cls = [];
+    for (var bc = 0; bc < 39; bc += 1) cls.push({{ participantId: bigParts[bc].id, slots: 1 }});
+    bigItems.push({{ id: "11111111-1111-4000-8000-" + String(bi + 1).padStart(12, "0"), name: "Dish " + bi, qty: 1, price: 400, splitMode: "shared", claims: cls }});
+  }}
+  var bigSess = makeSession({{ tayaId: bigParts[0].id, participants: bigParts, items: bigItems }});
+  var bigSig1 = computeClaimsSignature(bigSess);
+  ok(bigSig1.length > 0 && bigSig1.length < 100, "40x100 signature must stay < 100 chars (got " + bigSig1.length + ")");
+  eq(bigSig1.length, 67, "fixed-length v1:sha256 signature");
+  bigSess.items[99].claims.push({{ participantId: bigParts[39].id, slots: 1 }});
+  var bigSig2 = computeClaimsSignature(bigSess);
+  ok(bigSig2.length < 100 && bigSig2 !== bigSig1, "single claim addition changes signature");
+  bigSess.items[0].claims.pop();
+  var bigSig3 = computeClaimsSignature(bigSess);
+  ok(bigSig3.length < 100 && bigSig3 !== bigSig2 && bigSig3 !== bigSig1, "single claim removal changes signature");
+}});
+
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
 test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
   var s = createBlankSession();
@@ -1305,27 +1407,56 @@ var mockState = {{
   removedStorage: [],
   uploadedStorage: [],
   signedCalls: 0,
-  signedOut: false
+  signedOut: false,
+  activeUid: "u1",
+  missingZeroShareColumn: false,
+  liveDb: null
 }};
 
 function makeTableChain(table) {{
+  var op = "select";
+  var selectCols = "";
+  var updatePatch = null;
   var chain = {{
-    select: function() {{ return chain; }},
+    select: function(cols) {{ selectCols = String(cols || ""); return chain; }},
     eq: function() {{ return chain; }},
     order: function() {{ return chain; }},
     gt: function() {{ return chain; }},
     limit: function() {{ return chain; }},
-    insert: function() {{ return chain; }},
-    update: function() {{ return chain; }},
-    delete: function() {{ return chain; }},
+    insert: function() {{ op = "insert"; return chain; }},
+    update: function(patch) {{ op = "update"; updatePatch = patch || {{}}; return chain; }},
+    delete: function() {{ op = "delete"; return chain; }},
     single: function() {{
       if (mockState.errors[table]) return Promise.resolve({{ data: null, error: new Error(mockState.errors[table]) }});
-      if (table === "rooms") return Promise.resolve({{ data: {{ id: "r1", room_code: "ABC123", host_uid: "u1", title: "Dinner", current_step: "claiming-settle", claims_locked: false, taya_participant_id: "p1", taya_uid: "u1", tax_percent: 0, service_charge_percent: 0, flat_fee: 0, discount_type: "fixed", discount_value: 0 }}, error: null }});
+      if (table === "rooms" && mockState.liveDb) {{
+        var roomRow = mockState.liveDb.room;
+        if (mockState.missingZeroShareColumn && (selectCols.indexOf("zero_share_confirmed_sig") !== -1 || (updatePatch && Object.prototype.hasOwnProperty.call(updatePatch, "zero_share_confirmed_sig")))) {{
+          return Promise.resolve({{ data: null, error: Object.assign(new Error('column rooms.zero_share_confirmed_sig does not exist'), {{ code: "42703" }}) }});
+        }}
+        if (op === "update") {{
+          var isAllowed = mockState.activeUid === roomRow.host_uid || mockState.activeUid === roomRow.taya_uid;
+          if (!isAllowed) {{
+            return Promise.resolve({{ data: null, error: Object.assign(new Error("new row violates row-level security policy"), {{ code: "42501" }}) }});
+          }}
+          Object.assign(roomRow, updatePatch);
+        }}
+        var copy = Object.assign({{}}, roomRow);
+        if (mockState.missingZeroShareColumn) delete copy.zero_share_confirmed_sig;
+        return Promise.resolve({{ data: copy, error: null }});
+      }}
+      if (table === "rooms") return Promise.resolve({{ data: {{ id: "r1", room_code: "ABC123", host_uid: "u1", title: "Dinner", current_step: "claiming-settle", claims_locked: false, zero_share_confirmed_sig: null, taya_participant_id: "p1", taya_uid: "u1", tax_percent: 0, service_charge_percent: 0, flat_fee: 0, discount_type: "fixed", discount_value: 0 }}, error: null }});
       if (table === "room_wallets") return Promise.resolve({{ data: {{ id: "w1", qr_storage_path: "rooms/r1/new.jpg" }}, error: null }});
       return Promise.resolve({{ data: {{}}, error: null }});
     }},
     then: function(resolve, reject) {{
       if (mockState.errors[table]) return Promise.resolve({{ data: null, error: new Error(mockState.errors[table]) }}).then(resolve, reject);
+      if (mockState.liveDb) {{
+        if (table === "participants") return Promise.resolve({{ data: mockState.liveDb.participants.map((p) => Object.assign({{}}, p)), error: null }}).then(resolve, reject);
+        if (table === "items") return Promise.resolve({{ data: mockState.liveDb.items.map((it) => Object.assign({{}}, it)), error: null }}).then(resolve, reject);
+        if (table === "item_claims") return Promise.resolve({{ data: mockState.liveDb.item_claims.map((c) => Object.assign({{}}, c)), error: null }}).then(resolve, reject);
+        if (table === "room_wallets") return Promise.resolve({{ data: mockState.liveDb.room_wallets.slice(), error: null }}).then(resolve, reject);
+        if (table === "payments") return Promise.resolve({{ data: mockState.liveDb.payments.slice(), error: null }}).then(resolve, reject);
+      }}
       if (table === "participants") return Promise.resolve({{ data: [{{ id: "p1", name: "Alex", is_libre: false, user_id: "u1" }}], error: null }}).then(resolve, reject);
       if (table === "items") return Promise.resolve({{ data: [{{ id: "i1", name: "Pizza", qty: 1, price: 200, split_mode: "shared" }}], error: null }}).then(resolve, reject);
       if (table === "item_claims") return Promise.resolve({{ data: [{{ item_id: "i1", participant_id: "p1", slots: 1 }}], error: null }}).then(resolve, reject);
@@ -1341,7 +1472,7 @@ window.supabase = {{
   createClient: function() {{
     return {{
       auth: {{
-        getSession: function() {{ return Promise.resolve({{ data: {{ session: {{ access_token: "tok123", user: {{ id: "u1", is_anonymous: false }} }} }}, error: null }}); }},
+        getSession: function() {{ return Promise.resolve({{ data: {{ session: {{ access_token: "tok123", user: {{ id: mockState.activeUid, is_anonymous: mockState.activeUid !== "u1" }} }} }}, error: null }}); }},
         signOut: function() {{ mockState.signedOut = true; return Promise.resolve({{ error: null }}); }}
       }},
       from: makeTableChain,
@@ -1532,6 +1663,117 @@ asyncTests.push(["F08 sw.js uses network-first no-cache, purges old caches, serv
   }}
 }}]);
 
+asyncTests.push(["F09 Two-device Live Room zero-share confirmation persists on rooms row, enforces Host/Taya RLS, clears on claim change & survives pre-migration deploy", async () => {{
+  mockState.errors = {{}};
+  mockState.missingZeroShareColumn = false;
+  mockState.liveDb = {{
+    room: {{
+      id: "r_live_2dev",
+      room_code: "TWO222",
+      host_uid: "u1",
+      taya_participant_id: "p1",
+      taya_uid: "u1",
+      title: "Barkada Dinner",
+      current_step: "claiming-settle",
+      claims_locked: false,
+      zero_share_confirmed_sig: null,
+      selected_wallet_id: null,
+      tax_percent: 0,
+      service_charge_percent: 0,
+      flat_fee: 0,
+      discount_type: "fixed",
+      discount_value: 0
+    }},
+    participants: [
+      {{ id: "p1", name: "Alex", is_libre: false, user_id: "u1" }},
+      {{ id: "p2", name: "Ben", is_libre: false, user_id: "u_guest_ben" }},
+      {{ id: "p3", name: "Cara", is_libre: false, user_id: "u_guest_cara" }}
+    ],
+    items: [{{ id: "i1", name: "Crispy Pata", qty: 1, price: 600, split_mode: "shared" }}],
+    item_claims: [{{ item_id: "i1", participant_id: "p1", slots: 1 }}],
+    room_wallets: [],
+    payments: []
+  }};
+
+  try {{
+    // 1. Device A (Host/Taya) and Device B (Guest Ben) both fetch the Live Room before confirmation
+    mockState.activeUid = "u1";
+    var devABefore = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    var calcABefore = calculateShares(devABefore);
+    eq(calcABefore.needsZeroShareConfirm, true, "Device A must confirm before settled");
+    eq(isSessionSettled(devABefore, calcABefore), false);
+
+    mockState.activeUid = "u_guest_ben";
+    var devBBefore = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    var calcBBefore = calculateShares(devBBefore);
+    eq(devBBefore.myParticipantId, "p2", "Device B resolves Ben seat");
+    eq(calcBBefore.needsZeroShareConfirm, true, "Device B sees unconfirmed state");
+    eq(isSessionSettled(devBBefore, calcBBefore), false);
+
+    // 2. Guest (Device B) attempts to confirm -> DB RLS rejects
+    var guestBlocked = false;
+    try {{
+      await window.ReceivoCloud.setZeroShareConfirmedSig("r_live_2dev", calcBBefore.claimsSignature);
+    }} catch (e) {{
+      guestBlocked = e && e.code === "42501";
+    }}
+    ok(guestBlocked, "Guest must be blocked by DB RLS from setting zero_share_confirmed_sig");
+    eq(mockState.liveDb.room.zero_share_confirmed_sig, null);
+
+    // 3. Host/Taya (Device A) confirms -> persisted to rooms.zero_share_confirmed_sig in Supabase
+    mockState.activeUid = "u1";
+    await window.ReceivoCloud.setZeroShareConfirmedSig("r_live_2dev", calcABefore.claimsSignature);
+    eq(mockState.liveDb.room.zero_share_confirmed_sig, calcABefore.claimsSignature);
+
+    // 4. Second device (Device B, Guest Ben) fetches via Realtime refresh -> sees settled receipt!
+    mockState.activeUid = "u_guest_ben";
+    var devBAfter = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    var calcBAfter = calculateShares(devBAfter);
+    eq(devBAfter.zeroShareConfirmedSig, calcABefore.claimsSignature, "Device B receives persisted confirmation from rooms row");
+    eq(calcBAfter.needsZeroShareConfirm, false, "Device B no longer waits for confirmation");
+    eq(calcBAfter.settledReady, true, "Device B sees settled receipt");
+    eq(isSessionSettled(devBAfter, calcBAfter), true);
+
+    // 5. Device A reopens fresh (new fetch, zero local/session storage) -> still settled
+    mockState.activeUid = "u1";
+    var devAReopen = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    eq(isSessionSettled(devAReopen), true, "Device A stays settled after reopening app");
+
+    // 6. Claim changes on Device B (Ben claims, triggering DB clear, then unclaims back) -> both devices ask again
+    mockState.liveDb.item_claims.push({{ item_id: "i1", participant_id: "p2", slots: 1 }});
+    mockState.liveDb.room.zero_share_confirmed_sig = null; // DB trigger item_claims_clear_zero_share_confirm
+    mockState.liveDb.item_claims = [{{ item_id: "i1", participant_id: "p1", slots: 1 }}];
+
+    mockState.activeUid = "u1";
+    var devAAfterChange = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    eq(calculateShares(devAAfterChange).needsZeroShareConfirm, true, "Device A asks again after claim change");
+    eq(isSessionSettled(devAAfterChange), false);
+
+    mockState.activeUid = "u_guest_ben";
+    var devBAfterChange = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    eq(calculateShares(devBAfterChange).needsZeroShareConfirm, true, "Device B reverts to unconfirmed after claim change");
+    eq(isSessionSettled(devBAfterChange), false);
+
+    // 7. Pre-migration deploy safety: missing DB column falls back cleanly on fetch & fails friendly on confirm
+    mockState.missingZeroShareColumn = true;
+    mockState.activeUid = "u1";
+    var preMigRoom = normalize(await window.ReceivoCloud.fetchFullRoom("r_live_2dev"));
+    eq(preMigRoom.zeroShareConfirmedSig, null, "fetchFullRoom falls back gracefully before migration");
+    eq(preMigRoom.items.length, 1, "Live Room still loads normally before migration");
+    var migErrCode = "";
+    try {{
+      await window.ReceivoCloud.setZeroShareConfirmedSig("r_live_2dev", calcABefore.claimsSignature);
+    }} catch (e) {{
+      migErrCode = e && e.code;
+    }}
+    eq(migErrCode, "ZERO_SHARE_MIGRATION_REQUIRED", "confirm surfaces clean migration error before SQL runs");
+  }} finally {{
+    mockState.activeUid = "u1";
+    mockState.missingZeroShareColumn = false;
+    mockState.liveDb = null;
+  }}
+}}]);
+
 (async () => {{
   for (const [name, fn] of asyncTests) {{
     await test(name, fn);
@@ -1584,7 +1826,7 @@ def main() -> int:
         res = subprocess.run([runtime_bin, str(ROOT / "math.test.mjs")], capture_output=True, text=True)
         if res.returncode != 0:
             raise AssertionError(f"math.test.mjs failed:\n{res.stdout}\n{res.stderr}")
-        print(f"[PASS] math.test.mjs (23/23 scenarios via node)")
+        print(f"[PASS] math.test.mjs (24/24 scenarios via node)")
         res_load = subprocess.run([runtime_bin, str(ROOT / "tests" / "load-test.mjs")], capture_output=True, text=True)
         if res_load.returncode != 0:
             raise AssertionError(f"tests/load-test.mjs failed:\n{res_load.stdout}\n{res_load.stderr}")

@@ -552,6 +552,16 @@
     return body;
   }
 
+  const ROOMS_SELECT_BASE = "id, room_code, host_uid, taya_participant_id, taya_uid, title, current_step, claims_locked, selected_wallet_id, tax_percent, service_charge_percent, flat_fee, discount_type, discount_value";
+  const ROOMS_SELECT_WITH_CONFIRM = `${ROOMS_SELECT_BASE}, zero_share_confirmed_sig`;
+
+  function isMissingZeroShareColumnError(err) {
+    if (!err) return false;
+    const code = String(err.code || "").trim();
+    const msg = String(err.message || "");
+    return code === "42703" || code === "PGRST204" || /zero_share_confirmed_sig/i.test(msg);
+  }
+
   async function setClaimsLocked(roomId, locked) {
     const client = await getClient();
     const { error } = await client
@@ -559,6 +569,27 @@
       .update({ claims_locked: Boolean(locked) })
       .eq("id", roomId);
     if (error) throw error;
+  }
+
+  async function setZeroShareConfirmedSig(roomId, sig) {
+    const client = await getClient();
+    const nextSig = typeof sig === "string" && sig.trim() ? sig.trim() : null;
+    const { data, error } = await client
+      .from("rooms")
+      .update({ zero_share_confirmed_sig: nextSig })
+      .eq("id", roomId)
+      .select("id, zero_share_confirmed_sig")
+      .single();
+    if (error) {
+      if (isMissingZeroShareColumnError(error)) {
+        const err = new Error("Live room confirmation needs the v2.5 database migration first.");
+        err.code = "ZERO_SHARE_MIGRATION_REQUIRED";
+        err.isUserFriendly = true;
+        throw err;
+      }
+      throw error;
+    }
+    return data;
   }
 
   async function deleteRoomAndWipeWallets(roomId) {
@@ -845,10 +876,10 @@
     const user = await getCurrentUser();
     const uid = user ? user.id : null;
 
-    const [roomRes, partRes, itemRes, claimRes, walletRes, payRes] = await Promise.all([
+    const [roomResInit, partRes, itemRes, claimRes, walletRes, payRes] = await Promise.all([
       client
         .from("rooms")
-        .select("id, room_code, host_uid, taya_participant_id, taya_uid, title, current_step, claims_locked, selected_wallet_id, tax_percent, service_charge_percent, flat_fee, discount_type, discount_value")
+        .select(ROOMS_SELECT_WITH_CONFIRM)
         .eq("id", roomId)
         .single(),
       client
@@ -878,6 +909,15 @@
         .eq("room_id", roomId)
         .order("created_at", { ascending: true })
     ]);
+
+    let roomRes = roomResInit;
+    if (roomRes.error && isMissingZeroShareColumnError(roomRes.error)) {
+      roomRes = await client
+        .from("rooms")
+        .select(ROOMS_SELECT_BASE)
+        .eq("id", roomId)
+        .single();
+    }
 
     if (roomRes.error) throw roomRes.error;
     if (partRes.error) throw partRes.error;
@@ -951,6 +991,7 @@
       currentStep: room.current_step,
       roomStep: room.current_step,
       claimsLocked: Boolean(room.claims_locked),
+      zeroShareConfirmedSig: typeof room.zero_share_confirmed_sig === "string" && room.zero_share_confirmed_sig ? room.zero_share_confirmed_sig : null,
       tayaId: room.taya_participant_id || null,
       activeViewerId: mySeat ? mySeat.id : (room.taya_participant_id || participants[0]?.id || null),
       selectedWalletId: room.selected_wallet_id || tayaWallets[0]?.id || null,
@@ -1144,6 +1185,7 @@
     toggleAllSharedClaims,
     splitUnclaimedEvenly,
     setClaimsLocked,
+    setZeroShareConfirmedSig,
     deleteRoomAndWipeWallets,
     deleteAccount,
     onAuthStateChange,

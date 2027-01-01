@@ -3174,6 +3174,57 @@ button:disabled {
   border: 1px solid rgba(20, 108, 66, 0.28);
 }
 
+.zero-share-confirm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: #fff7ed;
+  border: 1px solid rgba(184, 102, 10, 0.36);
+}
+
+.zero-share-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.zero-share-confirm-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #8a4b04;
+}
+
+.zero-share-confirm-copy {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink-primary);
+}
+
+.zero-share-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.zero-share-confirm-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  font-size: 0.88rem;
+}
+
+.zero-share-confirm-hint {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
 .receipt-ready-head {
   display: flex;
   align-items: flex-start;

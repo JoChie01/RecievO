@@ -10,7 +10,7 @@ assert.ok(startIdx !== -1 && endIdx > startIdx, "Could not locate pure math bloc
 
 const mathContext = vm.createContext({});
 vm.runInContext(src.slice(startIdx, endIdx), mathContext);
-const { roundUpCentavo, computeBillTotals, calculateShares } = mathContext;
+const { roundUpCentavo, computeClaimsSignature, formatZeroSharePrompt, computeBillTotals, calculateShares } = mathContext;
 
 function makeSession(overrides = {}) {
   return {
@@ -478,4 +478,113 @@ function makeSession(overrides = {}) {
   assert.equal(absurd.discountValue, 1000000);
 }
 
-console.log("ALL 23 RECEIVO MATH & SECURITY SCENARIOS PASSED!");
+// 24. Fix #1: paying non-Taya member with ₱0 share requires confirmation before settled, and asks again when claims change
+{
+  const normStart = src.indexOf("function makeId(");
+  const normEnd = src.indexOf("function runOneTimeReleaseReset(");
+  const ctxNorm = vm.createContext({
+    URL,
+    window: { ReceivoCloud: { getSignedQrOriginPrefix: () => "" } },
+    STAGES: ["lobby", "roulette", "taya-entry", "claiming-settle"],
+    generateRoomCode: () => "RCV-TEST",
+    sanitizeDataImageUrl: () => ""
+  });
+  vm.runInContext(src.slice(normStart, normEnd), ctxNorm);
+
+  // Exact repro: 3 people (Alex=Taya, Ben, Cara), ₱600 shared item, only Taya joins
+  const s = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Ben", isLibre: false },
+      { id: "p3", name: "Cara", isLibre: false }
+    ],
+    items: [{
+      id: "i1", name: "Platter", qty: 1, price: 600, splitMode: "shared",
+      claims: [{ participantId: "p1", slots: 1 }]
+    }]
+  });
+
+  const beforeConfirm = calculateShares(s);
+  assert.equal(beforeConfirm.zeroShareMembers.length, 2);
+  assert.equal(formatZeroSharePrompt(beforeConfirm.zeroShareMembers), "Ben and Cara have no items. Is that right?");
+  assert.equal(beforeConfirm.needsZeroShareConfirm, true);
+  assert.equal(beforeConfirm.settledReady, false);
+
+  // Confirming current claims signature settles the bill cleanly
+  s.zeroShareConfirmedSig = beforeConfirm.claimsSignature;
+  ctxNorm.normalize(s);
+  const afterConfirm = calculateShares(s);
+  assert.equal(afterConfirm.needsZeroShareConfirm, false);
+  assert.equal(afterConfirm.settledReady, true);
+
+  // Claims change (Ben joins) -> normalize clears confirmation; even if Ben leaves again, must ask again
+  s.items[0].claims.push({ participantId: "p2", slots: 1 });
+  ctxNorm.normalize(s);
+  assert.equal(s.zeroShareConfirmedSig, null);
+  s.items[0].claims = [{ participantId: "p1", slots: 1 }];
+  ctxNorm.normalize(s);
+  const afterToggleBack = calculateShares(s);
+  assert.equal(afterToggleBack.needsZeroShareConfirm, true);
+  assert.equal(afterToggleBack.settledReady, false);
+
+  // Libre non-Taya member does NOT trigger zero-share confirmation
+  const libreCase = makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Ben", isLibre: false },
+      { id: "p3", name: "Cara", isLibre: true }
+    ],
+    items: [{
+      id: "i1", name: "Platter", qty: 1, price: 600, splitMode: "shared",
+      claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }]
+    }],
+    payments: [{ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 300, method: "GCash", status: "verified" }]
+  });
+  const libreRes = calculateShares(libreCase);
+  assert.equal(libreRes.zeroShareMembers.length, 0);
+  assert.equal(libreRes.needsZeroShareConfirm, false);
+  assert.equal(libreRes.settledReady, true);
+
+  // Formatting for 1 and 3 names
+  assert.equal(formatZeroSharePrompt([{ name: "Ben" }]), "Ben has no items. Is that right?");
+  assert.equal(formatZeroSharePrompt([{ name: "Ben" }, { name: "Cara" }, { name: "Dan" }]), "Ben, Cara, and Dan have no items. Is that right?");
+
+  // Large Live Room bill: 40 UUID members x 100 shared items stays under 100 chars and changes on any claim edit
+  const bigParticipants = Array.from({ length: 40 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Member ${i + 1}`,
+    isLibre: false
+  }));
+  const bigItems = Array.from({ length: 100 }, (_, i) => ({
+    id: `11111111-1111-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    name: `Shared Dish ${i + 1}`,
+    qty: 1,
+    price: 500,
+    splitMode: "shared",
+    claims: bigParticipants.slice(0, 39).map((p) => ({ participantId: p.id, slots: 1 }))
+  }));
+  const bigSession = makeSession({
+    tayaId: bigParticipants[0].id,
+    participants: bigParticipants,
+    items: bigItems
+  });
+  const sig1 = computeClaimsSignature(bigSession);
+  assert.equal(typeof sig1, "string");
+  assert.ok(sig1.length > 0 && sig1.length < 100, `Expected signature < 100 chars, got ${sig1.length}`);
+  assert.equal(sig1.length, 67, "Expected fixed-length v1:<sha256-hex> signature");
+
+  // Mutate a single claim on item #100 (add the 40th member) -> signature changes
+  bigSession.items[99].claims.push({ participantId: bigParticipants[39].id, slots: 1 });
+  const sig2 = computeClaimsSignature(bigSession);
+  assert.ok(sig2.length < 100);
+  assert.notEqual(sig2, sig1, "Adding 1 claim on 100th shared item must change signature");
+
+  // Mutate a single claim on item #1 (remove 1 claimer) -> signature changes again
+  bigSession.items[0].claims.pop();
+  const sig3 = computeClaimsSignature(bigSession);
+  assert.ok(sig3.length < 100);
+  assert.notEqual(sig3, sig2, "Removing 1 claim on 1st shared item must change signature");
+  assert.notEqual(sig3, sig1);
+}
+
+console.log("ALL 24 RECEIVO MATH & SECURITY SCENARIOS PASSED!");

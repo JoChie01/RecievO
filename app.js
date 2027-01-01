@@ -85,6 +85,7 @@ function createBlankSession(options = {}) {
     title: "Barkada Receipt",
     currentStep: "lobby",
     claimsLocked: false,
+    zeroShareConfirmedSig: null,
     tayaId: null,
     activeViewerId: null,
     selectedWalletId: null,
@@ -398,6 +399,113 @@ function roundUpCentavo(n) {
   return rounded <= 0 ? 0 : Number(rounded.toFixed(2));
 }
 
+function sha256HexSync(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i += 1) {
+    let code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i += 1;
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f)
+      );
+    }
+  }
+
+  const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
+  const bitLenLo = (bytes.length * 8) >>> 0;
+  bytes.push(0x80);
+  while ((bytes.length % 64) !== 56) bytes.push(0);
+  bytes.push(
+    (bitLenHi >>> 24) & 0xff, (bitLenHi >>> 16) & 0xff, (bitLenHi >>> 8) & 0xff, bitLenHi & 0xff,
+    (bitLenLo >>> 24) & 0xff, (bitLenLo >>> 16) & 0xff, (bitLenLo >>> 8) & 0xff, bitLenLo & 0xff
+  );
+
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const W = new Uint32Array(64);
+
+  for (let offset = 0; offset < bytes.length; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      const j = offset + i * 4;
+      W[i] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ((W[i - 15] >>> 7) | (W[i - 15] << 25)) ^ ((W[i - 15] >>> 18) | (W[i - 15] << 14)) ^ (W[i - 15] >>> 3);
+      const s1 = ((W[i - 2] >>> 17) | (W[i - 2] << 15)) ^ ((W[i - 2] >>> 19) | (W[i - 2] << 13)) ^ (W[i - 2] >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, "0"))
+    .join("");
+}
+
+function computeClaimsSignature(session) {
+  const parts = (Array.isArray(session.participants) ? session.participants : [])
+    .map((p) => `${p.id}:${p.isLibre ? "L" : "P"}:${p.id === session.tayaId ? "T" : "M"}`)
+    .sort()
+    .join(",");
+  const items = (Array.isArray(session.items) ? session.items : [])
+    .map((item) => {
+      const claims = (Array.isArray(item.claims) ? item.claims : [])
+        .filter((c) => c && Number(c.slots) > 0)
+        .map((c) => `${c.participantId}=${Math.floor(Number(c.slots) || 0)}`)
+        .sort()
+        .join("+");
+      return `${item.id}:${item.splitMode === "shared" ? "S" : "Q"}${Math.max(1, Math.floor(Number(item.qty) || 1))}:${claims}`;
+    })
+    .sort()
+    .join("|");
+  return `v1:${sha256HexSync(`${parts}||${items}`)}`;
+}
+
+function formatZeroSharePrompt(members) {
+  const names = (Array.isArray(members) ? members : []).map((m) => m && m.name).filter(Boolean);
+  if (names.length === 0) return "";
+  if (names.length === 1) return `${names[0]} has no items. Is that right?`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} have no items. Is that right?`;
+  return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]} have no items. Is that right?`;
+}
+
 function computeBillTotals(session) {
   const billSubtotal = session.items.reduce(
     (sum, item) => sum + Math.max(0, Number(item.price) || 0),
@@ -579,6 +687,7 @@ function calculateShares(session) {
   });
 
   const shares = [];
+  const zeroShareMembers = [];
   let payingNonTayaCount = 0;
   let settledCount = 0;
   let tayaLeftToCollect = 0;
@@ -621,6 +730,9 @@ function calculateShares(session) {
       tayaLeftToCollect += entry.remaining;
       tayaVerifiedCollected += Math.min(entry.totalOwed, entry.verifiedPaid);
       tayaRefundOwed += entry.overpaid;
+      if (entry.status === "muted") {
+        zeroShareMembers.push({ id: entry.id, name: entry.name });
+      }
       if (entry.status === "settled" || entry.status === "muted") {
         settledCount += 1;
       }
@@ -654,6 +766,18 @@ function calculateShares(session) {
       tayaRefundOwed < 0.01 &&
       payingNonTayaCount > 0 &&
       settledCount === payingNonTayaCount);
+  const claimsSignature = computeClaimsSignature(session);
+  const hasZeroShareConfirmation =
+    typeof session.zeroShareConfirmedSig === "string" &&
+    session.zeroShareConfirmedSig.length > 0 &&
+    session.zeroShareConfirmedSig === claimsSignature;
+  const needsZeroShareConfirm = Boolean(
+    !coveredByPromo &&
+    allSettled &&
+    zeroShareMembers.length > 0 &&
+    !hasZeroShareConfirmation
+  );
+  const settledReady = Boolean(hostCovered || (allSettled && !needsZeroShareConfirm));
 
   return {
     totals,
@@ -671,6 +795,10 @@ function calculateShares(session) {
     squadSharesTotal,
     roundingSurplus,
     coveredByPromo,
+    zeroShareMembers,
+    claimsSignature,
+    needsZeroShareConfirm,
+    settledReady,
     tayaLeftToCollect: Number(tayaLeftToCollect.toFixed(2)),
     tayaTotalExpected: Number(tayaTotalExpected.toFixed(2)),
     tayaVerifiedCollected: Number(tayaVerifiedCollected.toFixed(2)),
@@ -721,6 +849,9 @@ function normalize(session) {
   if (session.tayaUid === undefined) session.tayaUid = null;
   if (session.myParticipantId === undefined) session.myParticipantId = null;
   session.claimsLocked = Boolean(session.claimsLocked);
+  if (typeof session.zeroShareConfirmedSig !== "string" || !session.zeroShareConfirmedSig) {
+    session.zeroShareConfirmedSig = null;
+  }
 
   session.participants.forEach((p) => {
     if (p.userId === undefined) p.userId = null;
@@ -816,6 +947,10 @@ function normalize(session) {
   while (session.currentStep !== "lobby" && !canEnterStage(session, session.currentStep)) {
     const idx = STAGES.indexOf(session.currentStep);
     session.currentStep = STAGES[Math.max(0, idx - 1)];
+  }
+
+  if (session.zeroShareConfirmedSig && session.zeroShareConfirmedSig !== computeClaimsSignature(session)) {
+    session.zeroShareConfirmedSig = null;
   }
 
   return session;
@@ -1473,7 +1608,7 @@ function buildNudgeMessage(share) {
 
 function buildGroupChatSummary(session, calc) {
   const taya = session.participants.find((p) => p.id === session.tayaId);
-  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const isBillDone = Boolean(calc.settledReady);
   const lines = [];
 
   lines.push(`RECEIVO · ${session.title} (#${session.roomCode})`);
@@ -1482,7 +1617,9 @@ function buildGroupChatSummary(session, calc) {
     lines.push("STATUS: COVERED BY PROMO (₱0.00 due)");
   } else if (calc.hostCovered) {
     lines.push("STATUS: HOST COVERED (100% treated)");
-  } else if (calc.allSettled) {
+  } else if (calc.needsZeroShareConfirm) {
+    lines.push(`STATUS: PENDING CONFIRMATION (${formatZeroSharePrompt(calc.zeroShareMembers)})`);
+  } else if (calc.settledReady) {
     lines.push("STATUS: ALL SETTLED");
   } else {
     lines.push(`STATUS: PENDING COLLECTION (${formatPeso(calc.tayaLeftToCollect)} left)`);
@@ -3078,7 +3215,7 @@ function handleResolvePayment(paymentId, nextStatus, triggerEl = null) {
   if (nextStatus === "verified") {
     SoundFX.playWinChime();
     showToast(
-      afterCalc.allSettled
+      afterCalc.settledReady
         ? `Confirmed ${formatPeso(pay.amount)} from ${sender ? sender.name : "member"} — everyone settled!`
         : `Confirmed ${formatPeso(pay.amount)} from ${sender ? sender.name : "member"}.`
     );
@@ -3086,7 +3223,7 @@ function handleResolvePayment(paymentId, nextStatus, triggerEl = null) {
     SoundFX.playClick();
     showToast(`Declined ${formatPeso(pay.amount)} from ${sender ? sender.name : "member"}.`, "warn");
   }
-  render({ popStamp: afterCalc.allSettled });
+  render({ popStamp: afterCalc.settledReady });
 }
 
 function handleRevertPayment(paymentId) {
@@ -4834,7 +4971,7 @@ function openQrZoomDialog(walletId) {
 
 function buildReceiptPngCanvas(calc = calculateShares(state)) {
   const taya = getParticipant(state.tayaId);
-  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const isBillDone = Boolean(calc.settledReady);
   const unclaimedItems = !isBillDone
     ? state.items.filter((it) => {
         const info = calc.itemBreakdown.get(it.id);
@@ -4906,9 +5043,11 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
     ? "COVERED BY PROMO \u00B7 \u20B10.00 DUE"
     : calc.hostCovered
       ? "HOST COVERED \u00B7 100% TREATED"
-      : calc.allSettled
-        ? "PAID \u2605 THANK YOU \u2605 ALL SETTLED"
-        : `PENDING COLLECTION \u00B7 ${formatPeso(calc.tayaLeftToCollect)} LEFT`;
+      : calc.needsZeroShareConfirm
+        ? `CONFIRM SPLIT \u00B7 ${calc.zeroShareMembers.length} ${calc.zeroShareMembers.length === 1 ? "HAS" : "HAVE"} NO ITEMS`
+        : calc.settledReady
+          ? "PAID \u2605 THANK YOU \u2605 ALL SETTLED"
+          : `PENDING COLLECTION \u00B7 ${formatPeso(calc.tayaLeftToCollect)} LEFT`;
   ctx.fillStyle = isBillDone ? "#e6f5ed" : "#fff1e8";
   ctx.strokeStyle = isBillDone ? "#146c42" : "#b63a10";
   ctx.lineWidth = 1.25;
@@ -5078,14 +5217,16 @@ async function handleShareSettledReceipt(triggerEl = null) {
   return runLockedAction("share-receipt", async () => {
     const calc = calculateShares(state);
     const shareTitle = `${state.title} (#${state.roomCode})`;
-    const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+    const isBillDone = Boolean(calc.settledReady);
     const statusSnippet = calc.coveredByPromo
       ? "Covered by promo (\u20B10.00 due)"
       : calc.hostCovered
         ? "Host covered"
-        : isBillDone
-          ? "All settled"
-          : `Pending collection (${formatPeso(calc.tayaLeftToCollect)} left)`;
+        : calc.needsZeroShareConfirm
+          ? "Pending zero-share confirmation"
+          : isBillDone
+            ? "All settled"
+            : `Pending collection (${formatPeso(calc.tayaLeftToCollect)} left)`;
     const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · ${statusSnippet} via ReceivO`;
     const fullSummary = buildGroupChatSummary(state, calc);
     const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
@@ -5213,7 +5354,7 @@ function handleQuickCash(participantId) {
   const afterCalc = calculateShares(state);
   SoundFX.playWinChime();
   showToast(`Logged ${formatPeso(cashToLog)} verified cash from ${share.name}.`);
-  render({ popStamp: afterCalc.allSettled });
+  render({ popStamp: afterCalc.settledReady });
 }
 
 function handleLogRefund(participantId) {
@@ -5269,7 +5410,7 @@ function handleLogRefund(participantId) {
       const afterCalc = calculateShares(state);
       SoundFX.playWinChime();
       showToast(`Logged ${formatPeso(refundAmt)} refund to ${share.name}.`);
-      render({ popStamp: afterCalc.allSettled });
+      render({ popStamp: afterCalc.settledReady });
     }
   );
 }
@@ -5374,7 +5515,11 @@ function getStampInfo(session, calc = null) {
   if (summary.hostCovered) {
     return { text: "HOST COVERED", sub: "100% TREATED", tone: "green" };
   }
-  if (summary.allSettled) {
+  if (summary.needsZeroShareConfirm) {
+    const n = summary.zeroShareMembers.length;
+    return { text: "CONFIRM SPLIT", sub: `${n} ${n === 1 ? "HAS" : "HAVE"} NO ITEMS`, tone: "amber" };
+  }
+  if (summary.settledReady) {
     return { text: "PAID \u2605 THANK YOU \u2605", sub: "ALL SETTLED", tone: "green" };
   }
   if (summary.totalUnclaimedSlots > 0) {
@@ -5449,7 +5594,7 @@ function getDockConfig(session, calc = null) {
   }
 
   const summary = calc || calculateShares(session);
-  const isBillDone = Boolean(summary.allSettled || summary.hostCovered);
+  const isBillDone = Boolean(summary.settledReady);
   let settleStatus = `${formatPeso(summary.tayaLeftToCollect)} left to collect`;
   if (summary.tayaRefundOwed >= 0.01) {
     settleStatus = `Owe ${formatPeso(summary.tayaRefundOwed)} refund back`;
@@ -5457,7 +5602,12 @@ function getDockConfig(session, calc = null) {
     settleStatus = "\u20B10.00 due \u00B7 covered by promo/discount";
   } else if (summary.hostCovered) {
     settleStatus = "Host covered \u00B7 100% treated";
-  } else if (summary.allSettled) {
+  } else if (summary.needsZeroShareConfirm) {
+    const n = summary.zeroShareMembers.length;
+    settleStatus = n === 1
+      ? `${summary.zeroShareMembers[0].name} has no items`
+      : `${n} friends have no items`;
+  } else if (summary.settledReady) {
     settleStatus = "Everyone settled \u00B7 receipt ready!";
   } else if (summary.totalUnclaimedSlots > 0) {
     settleStatus = `Needs ${summary.totalUnclaimedSlots} unclaimed item${summary.totalUnclaimedSlots === 1 ? "" : "s"}`;
@@ -5471,6 +5621,18 @@ function getDockConfig(session, calc = null) {
       actionLabel: "Save PNG",
       actionEnabled: true,
       onAction: () => handleDownloadReceiptPng()
+    };
+  }
+
+  if (summary.needsZeroShareConfirm) {
+    return {
+      status: settleStatus,
+      actionLabel: "Review Split",
+      actionEnabled: true,
+      onAction: () => {
+        const el = document.getElementById("zeroShareConfirmCard");
+        if (el) el.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
     };
   }
 
@@ -5526,7 +5688,7 @@ function getDockConfig(session, calc = null) {
 function isSessionSettled(session = state, calc = null) {
   if (!session || !Array.isArray(session.items) || session.items.length === 0) return false;
   const summary = calc || calculateShares(session);
-  return Boolean(summary && (summary.allSettled || summary.hostCovered));
+  return Boolean(summary && summary.settledReady);
 }
 
 function renderRoleBar(calc = null) {
@@ -6401,16 +6563,22 @@ function renderPersonalShareCard(calc) {
   const tayaName = taya ? taya.name : "Taya";
 
   if (viewerShare.isTaya) {
-    const pillTone = calc.coveredByPromo || calc.hostCovered || calc.allSettled ? "settled" : calc.totalUnclaimedSlots > 0 ? "amber" : "taya";
+    const pillTone = calc.settledReady
+      ? "settled"
+      : calc.needsZeroShareConfirm || calc.totalUnclaimedSlots > 0
+        ? "amber"
+        : "taya";
     const pillText = calc.coveredByPromo
       ? "Promo Covered"
       : calc.hostCovered
         ? "Host Covered"
-        : calc.allSettled
-          ? "All Settled"
-          : calc.totalUnclaimedSlots > 0
-            ? `Needs ${calc.totalUnclaimedSlots}`
-            : "Taya Host";
+        : calc.needsZeroShareConfirm
+          ? "Confirm Split"
+          : calc.settledReady
+            ? "All Settled"
+            : calc.totalUnclaimedSlots > 0
+              ? `Needs ${calc.totalUnclaimedSlots}`
+              : "Taya Host";
 
     const expectedTotal = calc.tayaTotalExpected;
     const verifiedPct = expectedTotal > 0
@@ -7166,7 +7334,42 @@ function renderClaimSettleStage(calc) {
           : ""
     : "";
 
-  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const isBillDone = Boolean(calc.settledReady);
+  const canConfirmZeroShare = !live || isViewerTaya() || isLiveHost();
+  const viewerIsZeroShare = Boolean(
+    calc.needsZeroShareConfirm &&
+    calc.zeroShareMembers.some((m) => m.id === state.activeViewerId)
+  );
+  const tayaPerson = getParticipant(state.tayaId);
+  const tayaDisplayName = tayaPerson ? tayaPerson.name : "Taya";
+  const zeroSharePromptText = formatZeroSharePrompt(calc.zeroShareMembers);
+  const zeroShareConfirmHtml = calc.needsZeroShareConfirm
+    ? `
+      <section id="zeroShareConfirmCard" class="zero-share-confirm-card" role="status" aria-label="Confirm members with no items">
+        <div class="zero-share-confirm-head">
+          <span class="zero-share-confirm-title">Check before settling</span>
+          <span class="pill-tag" data-tone="amber">${calc.zeroShareMembers.length} with \u20B10</span>
+        </div>
+        <p class="zero-share-confirm-copy">${
+          canConfirmZeroShare
+            ? escapeHtml(zeroSharePromptText)
+            : viewerIsZeroShare
+              ? `You haven&apos;t claimed any items yet &mdash; tap what you ate below, or let ${escapeHtml(tayaDisplayName)} know if you&apos;re sitting this out.`
+              : `${escapeHtml(zeroSharePromptText)} Waiting for claims or ${escapeHtml(tayaDisplayName)} to confirm.`
+        }</p>
+        ${canConfirmZeroShare ? `
+          <div class="zero-share-confirm-actions">
+            <button type="button" id="confirmZeroShareBtn" class="btn-primary btn-accent zero-share-confirm-btn" ${isLiveWriteBlocked() ? "disabled" : ""}>Yes, mark settled</button>
+          </div>
+          <p class="zero-share-confirm-hint">${
+            live
+              ? "Wait for them to claim below, or confirm if they owe \u20B10. We&apos;ll ask again if claims change."
+              : "Switch Viewing as below if they still need to claim. We&apos;ll ask again if claims change."
+          }</p>
+        ` : ""}
+      </section>
+    `
+    : "";
   const canNativeShare = canUseNativeShare();
   const showNextRoundBtn = !live || isLiveHost();
   const exitStatusCopy = live
@@ -7285,6 +7488,8 @@ function renderClaimSettleStage(calc) {
 
     ${renderPersonalShareCard(calc)}
 
+    ${zeroShareConfirmHtml}
+
     ${receiptReadyTopHtml}
 
     ${roundingNoteHtml}
@@ -7357,10 +7562,10 @@ function renderClaimSettleStage(calc) {
     ` : `
       <div class="export-progress-box" role="status">
         <div class="export-progress-head">
-          <span class="export-progress-label">Pending Collection</span>
-          <span class="pill-tag" data-tone="amber">${calc.totalUnclaimedSlots > 0 ? `${calc.totalUnclaimedSlots} unclaimed` : `${formatPeso(calc.tayaLeftToCollect)} left`}</span>
+          <span class="export-progress-label">${calc.needsZeroShareConfirm ? "Awaiting Confirmation" : "Pending Collection"}</span>
+          <span class="pill-tag" data-tone="amber">${calc.needsZeroShareConfirm ? "Confirm split" : calc.totalUnclaimedSlots > 0 ? `${calc.totalUnclaimedSlots} unclaimed` : `${formatPeso(calc.tayaLeftToCollect)} left`}</span>
         </div>
-        <p class="export-progress-note">Share now to collect &mdash; marked In Progress until everyone pays.</p>
+        <p class="export-progress-note">${calc.needsZeroShareConfirm ? "Confirm zero-share members above before marking this bill settled." : "Share now to collect &mdash; marked In Progress until everyone pays."}</p>
         <div class="export-actions-grid ${canNativeShare ? "has-native-share" : ""}">
           ${canNativeShare ? `
             <button type="button" id="shareSummaryBtn" class="btn-primary btn-accent export-summary-btn export-share-primary" data-export-action="share-receipt">
@@ -7884,6 +8089,39 @@ function bindClaimSettleEvents() {
     });
   }
 
+  const confirmZeroShareBtn = document.getElementById("confirmZeroShareBtn");
+  if (confirmZeroShareBtn) {
+    confirmZeroShareBtn.addEventListener("click", () => {
+      const calc = calculateShares(state);
+      if (!calc.needsZeroShareConfirm) return;
+      if (isLiveMode()) {
+        if (!isViewerTaya() && !isLiveHost()) return;
+        if (isLiveWriteBlocked()) {
+          showToast("Reconnecting\u2026 please wait.", "warn");
+          return;
+        }
+        runLockedAction("confirm-zero-share", () =>
+          window.ReceivoCloud.setZeroShareConfirmedSig(state.liveRoomId, calc.claimsSignature)
+            .then(() => {
+              state.zeroShareConfirmedSig = calc.claimsSignature;
+              SoundFX.playWinChime();
+              showToast("Confirmed \u2014 receipt marked settled!");
+              return refreshLiveRoomSilently(true);
+            })
+            .catch((err) => {
+              showToast(formatFriendlyError(err, "Could not save confirmation."), "warn", 4500);
+            }),
+          confirmZeroShareBtn
+        );
+        return;
+      }
+      state.zeroShareConfirmedSig = calc.claimsSignature;
+      SoundFX.playWinChime();
+      showToast("Confirmed \u2014 receipt marked settled!");
+      render({ popStamp: true });
+    });
+  }
+
   const inlineViewerSelect = document.getElementById("inlineViewerSelect");
   if (inlineViewerSelect) {
     inlineViewerSelect.addEventListener("change", (event) => {
@@ -8213,7 +8451,7 @@ function render(options = {}) {
       showToast("Browser storage is full — delete old saved bills or export a JSON backup.", "warn", 5000);
     }
     // Auto-archive 100% settled offline bills into Saved Receipts (deduplicated by state.id)
-    if (!isLiveMode() && calc && (calc.allSettled || calc.hostCovered)) {
+    if (!isLiveMode() && calc && calc.settledReady) {
       archiveCurrentSession(true);
     }
   }

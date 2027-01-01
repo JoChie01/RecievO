@@ -629,17 +629,31 @@ function calculateShares(session) {
     shares.push(entry);
   });
 
+  const squadSharesTotal = Number(
+    shares.reduce((sum, entry) => sum + (entry.isLibre ? 0 : entry.totalOwed), 0).toFixed(2)
+  );
+  const roundingSurplus = totals.grandTotal > 0.004
+    ? Number(Math.max(0, squadSharesTotal - totals.grandTotal).toFixed(2))
+    : 0;
   const pendingApprovalCount = session.payments.filter((p) => p.status === "pending").length;
+  const coveredByPromo =
+    session.items.length > 0 &&
+    totals.grandTotal < 0.005 &&
+    totals.discountAmount > 0 &&
+    tayaRefundOwed < 0.01 &&
+    pendingApprovalCount === 0;
   const hostCovered =
     session.items.length > 0 &&
+    !coveredByPromo &&
     totalUnclaimedSlots === 0 &&
     payingNonTayaCount === 0;
   const allSettled =
-    session.items.length > 0 &&
-    totalUnclaimedSlots === 0 &&
-    tayaRefundOwed < 0.01 &&
-    payingNonTayaCount > 0 &&
-    settledCount === payingNonTayaCount;
+    coveredByPromo ||
+    (session.items.length > 0 &&
+      totalUnclaimedSlots === 0 &&
+      tayaRefundOwed < 0.01 &&
+      payingNonTayaCount > 0 &&
+      settledCount === payingNonTayaCount);
 
   return {
     totals,
@@ -654,6 +668,9 @@ function calculateShares(session) {
     payingNonTayaCount,
     settledCount,
     pendingApprovalCount,
+    squadSharesTotal,
+    roundingSurplus,
+    coveredByPromo,
     tayaLeftToCollect: Number(tayaLeftToCollect.toFixed(2)),
     tayaTotalExpected: Number(tayaTotalExpected.toFixed(2)),
     tayaVerifiedCollected: Number(tayaVerifiedCollected.toFixed(2)),
@@ -678,6 +695,9 @@ function canEnterStage(session, stage) {
   }
   return false;
 }
+
+const MAX_ITEM_PRICE = 1000000;
+const MAX_ITEM_QTY = 1000;
 
 function normalize(session) {
   if (!Array.isArray(session.participants)) session.participants = [];
@@ -718,13 +738,15 @@ function normalize(session) {
 
   session.taxPercent = Math.max(0, Math.min(100, Number(session.taxPercent) || 0));
   session.serviceChargePercent = Math.max(0, Math.min(100, Number(session.serviceChargePercent) || 0));
-  session.flatFee = Math.max(0, Number(session.flatFee) || 0);
+  session.flatFee = Math.max(0, Math.min(MAX_ITEM_PRICE, Number(session.flatFee) || 0));
   if (session.discountType !== "fixed" && session.discountType !== "percent") {
     session.discountType = "fixed";
   }
   session.discountValue = Math.max(0, Number(session.discountValue) || 0);
   if (session.discountType === "percent") {
     session.discountValue = Math.min(100, session.discountValue);
+  } else {
+    session.discountValue = Math.min(MAX_ITEM_PRICE, session.discountValue);
   }
 
   if (session.participants.length > 0) {
@@ -738,8 +760,8 @@ function normalize(session) {
 
   session.items.forEach((item) => {
     item.splitMode = item.splitMode === "shared" ? "shared" : "qty";
-    item.qty = item.splitMode === "shared" ? 1 : Math.max(1, Math.floor(Number(item.qty) || 1));
-    item.price = Math.max(0, Number(item.price) || 0);
+    item.qty = item.splitMode === "shared" ? 1 : Math.max(1, Math.min(MAX_ITEM_QTY, Math.floor(Number(item.qty) || 1)));
+    item.price = Math.max(0, Math.min(MAX_ITEM_PRICE, Number(item.price) || 0));
     if (!Array.isArray(item.claims)) {
       item.claims = [];
     } else {
@@ -867,6 +889,11 @@ let tayaRerollUnlocked = false;
 let editingItemId = null;
 let itemDraft = createBlankItemDraft();
 let itemFormError = "";
+let qtyValidationNote = "";
+let taxValidationNote = "";
+let serviceValidationNote = "";
+let flatFeeValidationNote = "";
+let discountValidationNote = "";
 let quickEqualDraft = "";
 
 // Transient UI state for Stage 4B (Multi-Wallet CRUD & Member Repayment)
@@ -1446,10 +1473,20 @@ function buildNudgeMessage(share) {
 
 function buildGroupChatSummary(session, calc) {
   const taya = session.participants.find((p) => p.id === session.tayaId);
+  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
   const lines = [];
 
   lines.push(`RECEIVO · ${session.title} (#${session.roomCode})`);
   if (taya) lines.push(`Taya: ${taya.name}`);
+  if (calc.coveredByPromo) {
+    lines.push("STATUS: COVERED BY PROMO (₱0.00 due)");
+  } else if (calc.hostCovered) {
+    lines.push("STATUS: HOST COVERED (100% treated)");
+  } else if (calc.allSettled) {
+    lines.push("STATUS: ALL SETTLED");
+  } else {
+    lines.push(`STATUS: PENDING COLLECTION (${formatPeso(calc.tayaLeftToCollect)} left)`);
+  }
   lines.push("--------------------------------");
 
   session.items.forEach((item) => {
@@ -1472,6 +1509,9 @@ function buildGroupChatSummary(session, calc) {
     lines.push(`Promo: -${formatPeso(calc.totals.discountAmount)}`);
   }
   lines.push(`GRAND TOTAL: ${formatPeso(calc.totals.grandTotal)}`);
+  if (calc.roundingSurplus >= 0.01) {
+    lines.push(`Rounding surplus (centavo-up): +${formatPeso(calc.roundingSurplus)} (Shares total: ${formatPeso(calc.squadSharesTotal)})`);
+  }
   lines.push("");
   lines.push("SQUAD SHARES:");
 
@@ -1483,12 +1523,26 @@ function buildGroupChatSummary(session, calc) {
       lines.push(`- ${s.name}: ${formatPeso(0)} [LIBRE · treated ${formatPeso(s.rawOwed)}]`);
     } else if (s.overpaid >= 0.01) {
       lines.push(`- ${s.name}: ${formatPeso(s.totalOwed)} (Paid ${formatPeso(s.verifiedPaid)} · Refund ${formatPeso(s.overpaid)}) [${statusLabel}]`);
-    } else if (s.remaining > 0.005 && s.verifiedPaid > 0.005) {
+    } else if (s.remaining > 0.005) {
       lines.push(`- ${s.name}: ${formatPeso(s.totalOwed)} (Bal ${formatPeso(s.remaining)}) [${statusLabel}]`);
     } else {
       lines.push(`- ${s.name}: ${formatPeso(s.totalOwed)} [${statusLabel}]`);
     }
   });
+
+  if (!isBillDone && calc.totalUnclaimedSlots > 0) {
+    lines.push("");
+    lines.push("UNCLAIMED ITEMS:");
+    session.items.forEach((item) => {
+      const info = calc.itemBreakdown.get(item.id);
+      if (!info || info.isFull) return;
+      if (item.splitMode === "shared") {
+        lines.push(`- ${item.name} (Shared · nobody joined yet)`);
+      } else {
+        lines.push(`- ${item.name} (${info.remainingSlots} slot${info.remainingSlots === 1 ? "" : "s"} unclaimed)`);
+      }
+    });
+  }
 
   if (session.tayaWallets.length > 0) {
     lines.push("");
@@ -1995,6 +2049,7 @@ function clearItemEditing(keepMode = false) {
   editingItemId = null;
   itemDraft = createBlankItemDraft(mode);
   itemFormError = "";
+  qtyValidationNote = "";
 }
 
 function handleStartEditItem(itemId) {
@@ -2010,6 +2065,7 @@ function handleStartEditItem(itemId) {
     splitMode: item.splitMode
   };
   itemFormError = "";
+  qtyValidationNote = "";
 
   render({ focusId: "itemNameInput", selectAll: true });
 
@@ -2032,7 +2088,9 @@ function handleSaveItem() {
 
   const trimmedName = String(itemDraft.name || "").trim();
   const mode = itemDraft.splitMode === "shared" ? "shared" : "qty";
-  const parsedQty = mode === "shared" ? 1 : Math.floor(Number(itemDraft.qty));
+  const rawQtyStr = String(itemDraft.qty ?? "").trim();
+  const rawQtyNum = Number(rawQtyStr);
+  const parsedQty = mode === "shared" ? 1 : Math.floor(rawQtyNum);
   const parsedPrice = Number(itemDraft.price);
 
   if (!trimmedName) {
@@ -2041,14 +2099,37 @@ function handleSaveItem() {
     return;
   }
 
-  if (mode === "qty" && (!Number.isFinite(parsedQty) || parsedQty < 1)) {
-    itemFormError = "Quantity must be at least 1.";
+  if (mode === "qty" && rawQtyStr !== "" && Number.isFinite(rawQtyNum) && rawQtyNum >= 1 && (/\./.test(rawQtyStr) || !Number.isInteger(rawQtyNum))) {
+    itemDraft.qty = String(Math.min(MAX_ITEM_QTY, Math.max(1, Math.floor(rawQtyNum))));
+    qtyValidationNote = "Whole numbers only \u2014 use Shared Platter for split dishes.";
     render({ focusId: "itemQtyInput", selectAll: true });
     return;
   }
 
+  if (mode === "qty" && (!Number.isFinite(parsedQty) || parsedQty < 1)) {
+    itemDraft.qty = "1";
+    qtyValidationNote = "Quantity must be at least 1.";
+    render({ focusId: "itemQtyInput", selectAll: true });
+    return;
+  }
+
+  if (mode === "qty" && parsedQty > MAX_ITEM_QTY) {
+    itemDraft.qty = String(MAX_ITEM_QTY);
+    qtyValidationNote = `Max quantity is ${MAX_ITEM_QTY.toLocaleString("en-PH")}.`;
+    render({ focusId: "itemQtyInput", selectAll: true });
+    return;
+  }
+
+  qtyValidationNote = "";
+
   if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
     itemFormError = "Enter a valid price greater than \u20B10.";
+    render({ focusId: "itemPriceInput", selectAll: true });
+    return;
+  }
+
+  if (parsedPrice > MAX_ITEM_PRICE) {
+    itemFormError = `Max item price is ${formatPeso(MAX_ITEM_PRICE)}.`;
     render({ focusId: "itemPriceInput", selectAll: true });
     return;
   }
@@ -2185,11 +2266,19 @@ function handleSwitchDiscountType(nextType) {
   if (state.discountType === nextType) return;
 
   state.discountType = nextType;
+  discountValidationNote = "";
   if (nextType === "percent") {
     const prev = Math.max(0, Number(state.discountValue) || 0);
     state.discountValue = Math.min(100, prev);
     if (prev > 100) {
-      showToast("Promo percentage clamped to 100%.", "warn");
+      discountValidationNote = "0%\u2013100% max.";
+    }
+  } else {
+    const subtotal = computeBillTotals(state).billSubtotal;
+    const prev = Math.max(0, Number(state.discountValue) || 0);
+    if (subtotal > 0 && prev > subtotal) {
+      state.discountValue = Number(subtotal.toFixed(2));
+      discountValidationNote = "Capped at bill subtotal.";
     }
   }
   if (isLiveMode()) {
@@ -2206,6 +2295,12 @@ function handleQuickEqualSplit(rawAmount) {
   const amount = Number(rawAmount);
   if (!Number.isFinite(amount) || amount <= 0) {
     showToast("Enter a bill total greater than \u20B10.", "warn");
+    const inp = document.getElementById("quickEqualInput");
+    if (inp) inp.focus();
+    return;
+  }
+  if (amount > MAX_ITEM_PRICE) {
+    showToast(`Max bill total is ${formatPeso(MAX_ITEM_PRICE)}.`, "warn");
     const inp = document.getElementById("quickEqualInput");
     if (inp) inp.focus();
     return;
@@ -2320,15 +2415,15 @@ function updateSlotPriceHintUI() {
   const hint = document.getElementById("itemSlotHint");
   if (!hint) return;
   if (itemDraft.splitMode === "shared") {
-    hint.textContent = "Divided equally among everyone who taps Join Split.";
+    hint.textContent = "Split equally among everyone who joins.";
     return;
   }
   const qty = Math.max(1, Math.floor(Number(itemDraft.qty) || 1));
   const price = Number(itemDraft.price);
   if (Number.isFinite(price) && price > 0) {
-    hint.textContent = `${qty} slot${qty === 1 ? "" : "s"} \u00B7 ${formatPeso(price / qty)} per slot`;
+    hint.textContent = `${qty} slot${qty === 1 ? "" : "s"} \u00B7 ${formatPeso(roundUpCentavo(price / qty))} / slot`;
   } else {
-    hint.textContent = "Enter the total line price for all slots combined.";
+    hint.textContent = "Total line price for all slots.";
   }
 }
 
@@ -4644,7 +4739,7 @@ function renderClaimSeatStage() {
   return `
     <div class="claim-seat-card">
       <div class="claim-seat-header">
-        <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>LIVE ROOM</span>
+        <span class="stage-eyebrow">LIVE ROOM</span>
         <h1 class="stage-heading">Claim Your Seat</h1>
         <p class="stage-subcopy">Joining <strong class="subcopy-anchor">${escapeHtml(info.title || "Barkada Receipt")}</strong> &middot; no login needed.</p>
       </div>
@@ -4739,6 +4834,14 @@ function openQrZoomDialog(walletId) {
 
 function buildReceiptPngCanvas(calc = calculateShares(state)) {
   const taya = getParticipant(state.tayaId);
+  const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+  const unclaimedItems = !isBillDone
+    ? state.items.filter((it) => {
+        const info = calc.itemBreakdown.get(it.id);
+        return info && !info.isFull;
+      })
+    : [];
+  const hasRoundingLine = calc.roundingSurplus >= 0.01;
   const width = 440;
   const lineH = 22;
   const chargeLines =
@@ -4746,15 +4849,17 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
     (calc.totals.taxPercent > 0 ? 1 : 0) +
     (calc.totals.serviceChargePercent > 0 ? 1 : 0) +
     (calc.totals.flatFee > 0 ? 1 : 0) +
-    (calc.totals.discountAmount > 0 ? 1 : 0);
-  const ruleCount = state.tayaWallets.length > 0 ? 5 : 4;
+    (calc.totals.discountAmount > 0 ? 1 : 0) +
+    (hasRoundingLine ? 2 : 0);
+  const ruleCount = 4 + (unclaimedItems.length > 0 ? 1 : 0) + (state.tayaWallets.length > 0 ? 1 : 0);
   const totalLines =
     state.items.length +
     chargeLines +
     1 +
     calc.shares.length +
+    (unclaimedItems.length > 0 ? 1 + unclaimedItems.length : 0) +
     (state.tayaWallets.length > 0 ? 1 + state.tayaWallets.length : 0);
-  const height = Math.max(460, 120 + ruleCount * 32 + totalLines * lineH + 40);
+  const height = Math.max(480, 172 + ruleCount * 32 + totalLines * lineH + 56);
   const dpr = 2;
 
   const canvas = document.createElement("canvas");
@@ -4795,6 +4900,27 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
     ctx.textAlign = "left";
   }
 
+  // Status banner (differentiates pending collection from settled bills)
+  y += 14;
+  const statusBannerLabel = calc.coveredByPromo
+    ? "COVERED BY PROMO \u00B7 \u20B10.00 DUE"
+    : calc.hostCovered
+      ? "HOST COVERED \u00B7 100% TREATED"
+      : calc.allSettled
+        ? "PAID \u2605 THANK YOU \u2605 ALL SETTLED"
+        : `PENDING COLLECTION \u00B7 ${formatPeso(calc.tayaLeftToCollect)} LEFT`;
+  ctx.fillStyle = isBillDone ? "#e6f5ed" : "#fff1e8";
+  ctx.strokeStyle = isBillDone ? "#146c42" : "#b63a10";
+  ctx.lineWidth = 1.25;
+  ctx.fillRect(padX, y, width - padX * 2, 28);
+  ctx.strokeRect(padX, y, width - padX * 2, 28);
+  ctx.fillStyle = isBillDone ? "#146c42" : "#9f300c";
+  ctx.font = "700 11px 'IBM Plex Mono', monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(statusBannerLabel, width / 2, y + 18);
+  ctx.textAlign = "left";
+  y += 28;
+
   const drawDashedRule = () => {
     y += 14;
     ctx.save();
@@ -4822,7 +4948,6 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
   });
 
   drawDashedRule();
-  ctx.fillStyle = "#58554e";
   const drawTotalLine = (label, value, color = "#58554e") => {
     ctx.fillStyle = color;
     ctx.fillText(label, padX, y);
@@ -4853,6 +4978,12 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
   ctx.textAlign = "right";
   ctx.fillText(formatPeso(calc.totals.grandTotal), rightX, y);
   ctx.textAlign = "left";
+  ctx.font = "600 12px 'IBM Plex Mono', monospace";
+  if (hasRoundingLine) {
+    y += lineH;
+    drawTotalLine("ROUNDING SURPLUS", `+${formatPeso(calc.roundingSurplus)}`, "#57534a");
+    drawTotalLine("SQUAD SHARES TOTAL", formatPeso(calc.squadSharesTotal), "#151514");
+  }
 
   drawDashedRule();
   ctx.font = "600 12px 'IBM Plex Mono', monospace";
@@ -4862,14 +4993,38 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
 
   calc.shares.forEach((s) => {
     const badge = getStatusBadgeMeta(s.status).label.toUpperCase();
+    const labelSuffix = s.overpaid >= 0.01
+      ? `REFUND ${formatPeso(s.overpaid)}`
+      : !s.isTaya && !s.isLibre && s.remaining >= 0.01
+        ? `${badge} · BAL ${formatPeso(s.remaining)}`
+        : badge;
     const amt = s.overpaid >= 0.01 ? `-${formatPeso(s.overpaid)}` : formatPeso(s.totalOwed);
-    ctx.fillStyle = s.isTaya ? "#b63a10" : s.status === "settled" || s.isLibre ? "#1d8f58" : "#151514";
-    ctx.fillText(`${s.name} (${badge})`.slice(0, 28), padX, y);
+    ctx.fillStyle = s.isTaya ? "#b63a10" : s.status === "settled" || s.isLibre ? "#146c42" : "#151514";
+    ctx.fillText(`${s.name} (${labelSuffix})`.slice(0, 34), padX, y);
     ctx.textAlign = "right";
     ctx.fillText(amt, rightX, y);
     ctx.textAlign = "left";
     y += lineH;
   });
+
+  if (unclaimedItems.length > 0) {
+    drawDashedRule();
+    ctx.fillStyle = "#9f300c";
+    ctx.fillText("UNCLAIMED ITEMS", padX, y);
+    y += lineH;
+    ctx.fillStyle = "#151514";
+    unclaimedItems.forEach((item) => {
+      const info = calc.itemBreakdown.get(item.id);
+      const detail = item.splitMode === "shared"
+        ? "Shared (none)"
+        : `${info.remainingSlots} slot${info.remainingSlots === 1 ? "" : "s"} left`;
+      ctx.fillText(`- ${item.name}`.slice(0, 28), padX, y);
+      ctx.textAlign = "right";
+      ctx.fillText(detail, rightX, y);
+      ctx.textAlign = "left";
+      y += lineH;
+    });
+  }
 
   if (state.tayaWallets.length > 0) {
     drawDashedRule();
@@ -4884,10 +5039,20 @@ function buildReceiptPngCanvas(calc = calculateShares(state)) {
   }
 
   drawDashedRule();
-  ctx.fillStyle = "#767268";
-  ctx.font = "500 11px 'IBM Plex Mono', monospace";
+  ctx.fillStyle = isBillDone ? "#146c42" : "#9f300c";
+  ctx.font = "700 11px 'IBM Plex Mono', monospace";
   ctx.textAlign = "center";
-  ctx.fillText(`RECEIVO SPLIT FAIR · #${state.roomCode}`, width / 2, y + 6);
+  ctx.fillText(
+    isBillDone
+      ? (calc.coveredByPromo
+          ? `COVERED BY PROMO · #${state.roomCode}`
+          : calc.hostCovered
+            ? `HOST COVERED · #${state.roomCode}`
+            : `PAID \u2605 THANK YOU \u2605 ALL SETTLED`)
+      : `IN PROGRESS \u00B7 #${state.roomCode}`,
+    width / 2,
+    y + 6
+  );
   return canvas;
 }
 
@@ -4913,7 +5078,15 @@ async function handleShareSettledReceipt(triggerEl = null) {
   return runLockedAction("share-receipt", async () => {
     const calc = calculateShares(state);
     const shareTitle = `${state.title} (#${state.roomCode})`;
-    const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · All settled via ReceivO`;
+    const isBillDone = Boolean(calc.allSettled || calc.hostCovered);
+    const statusSnippet = calc.coveredByPromo
+      ? "Covered by promo (\u20B10.00 due)"
+      : calc.hostCovered
+        ? "Host covered"
+        : isBillDone
+          ? "All settled"
+          : `Pending collection (${formatPeso(calc.tayaLeftToCollect)} left)`;
+    const shortText = `${state.title} (#${state.roomCode}) · Total ${formatPeso(calc.totals.grandTotal)} · ${statusSnippet} via ReceivO`;
     const fullSummary = buildGroupChatSummary(state, calc);
     const filename = `receivo-${state.roomCode.toLowerCase()}.png`;
 
@@ -5195,6 +5368,9 @@ function getStampInfo(session, calc = null) {
   if (summary.tayaRefundOwed >= 0.01) {
     return { text: "REFUND DUE", sub: `OWE ${formatPeso(summary.tayaRefundOwed)} BACK`, tone: "cyan" };
   }
+  if (summary.coveredByPromo) {
+    return { text: "COVERED BY PROMO", sub: "\u20B10.00 DUE", tone: "green" };
+  }
   if (summary.hostCovered) {
     return { text: "HOST COVERED", sub: "100% TREATED", tone: "green" };
   }
@@ -5277,6 +5453,8 @@ function getDockConfig(session, calc = null) {
   let settleStatus = `${formatPeso(summary.tayaLeftToCollect)} left to collect`;
   if (summary.tayaRefundOwed >= 0.01) {
     settleStatus = `Owe ${formatPeso(summary.tayaRefundOwed)} refund back`;
+  } else if (summary.coveredByPromo) {
+    settleStatus = "\u20B10.00 due \u00B7 covered by promo/discount";
   } else if (summary.hostCovered) {
     settleStatus = "Host covered \u00B7 100% treated";
   } else if (summary.allSettled) {
@@ -5353,7 +5531,6 @@ function isSessionSettled(session = state, calc = null) {
 
 function renderRoleBar(calc = null) {
   const roleBar = document.getElementById("roleBar");
-  const led = document.getElementById("roleLed");
   const roleLabel = document.getElementById("roleLabel");
   const selectWrap = document.getElementById("roleSelectWrap");
   const select = document.getElementById("viewerSelect");
@@ -5365,14 +5542,6 @@ function renderRoleBar(calc = null) {
   const muteBtn = document.getElementById("muteBtn");
 
   const viewer = getParticipant(state.activeViewerId);
-  if (!viewer) {
-    led.dataset.role = "empty";
-  } else if (viewer.id === state.tayaId) {
-    led.dataset.role = "taya";
-  } else {
-    led.dataset.role = "member";
-  }
-
   const live = isLiveMode();
   const isSettledOffline = !live && !pendingJoinLookup && isSessionSettled(state, calc);
   const hideViewerSelector = live || state.currentStep === "lobby" || state.participants.length === 0;
@@ -5380,7 +5549,6 @@ function renderRoleBar(calc = null) {
     roleBar.classList.toggle("is-settled-offline", isSettledOffline);
     roleBar.classList.toggle("is-viewer-hidden", !live && hideViewerSelector);
   }
-  if (led) led.hidden = !live && hideViewerSelector;
   if (roleLabel) roleLabel.hidden = hideViewerSelector;
   if (selectWrap) selectWrap.hidden = hideViewerSelector;
   if (liveSeatBadge) {
@@ -5533,7 +5701,7 @@ function renderLobbyStage() {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>01 &middot; SQUAD</span>
+          <span class="stage-eyebrow">01 &middot; SQUAD</span>
           <h1 class="stage-heading">Lobby</h1>
         </div>
         <div class="stage-header-actions">
@@ -5710,7 +5878,7 @@ function renderRouletteStage() {
       <header class="stage-header">
         <div class="stage-header-row">
           <div class="stage-title-stack">
-            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+            <span class="stage-eyebrow">02 &middot; TAYA</span>
             <h1 class="stage-heading">Taya Assigned</h1>
           </div>
         </div>
@@ -5737,7 +5905,7 @@ function renderRouletteStage() {
   const displayCandidate = currentTaya || payers[0];
   const isCrowned = Boolean(currentTaya);
   const tayaAutoLocked = isTayaPickerLocked(state);
-  const isBillSettled = Boolean(state.items.length > 0 && calculateShares(state).allSettled);
+  const isBillSettled = isSessionSettled(state);
   const tayaBlocked = isBillSettled || isTayaRerollBlocked(state);
   const canManageTaya = !isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked());
   const drumCaption = isBillSettled
@@ -5802,7 +5970,7 @@ function renderRouletteStage() {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>02 &middot; TAYA</span>
+          <span class="stage-eyebrow">02 &middot; TAYA</span>
           <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
         </div>
       </div>
@@ -5898,7 +6066,7 @@ function renderTayaEntryStage() {
             const beingEdited = canEdit && editingItemId === item.id;
             const submeta = isShared
               ? "Shared platter \u00B7 split equally"
-              : `${item.qty} slot${item.qty === 1 ? "" : "s"} \u00B7 ${formatPeso(item.price / Math.max(1, item.qty))} / slot`;
+              : `${item.qty} slot${item.qty === 1 ? "" : "s"} \u00B7 ${formatPeso(roundUpCentavo(item.price / Math.max(1, item.qty)))} / slot`;
 
             return `
               <li class="encoded-row ${beingEdited ? "is-being-edited" : ""}">
@@ -5936,7 +6104,7 @@ function renderTayaEntryStage() {
       <header class="stage-header">
         <div class="stage-header-row">
           <div class="stage-title-stack">
-            <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+            <span class="stage-eyebrow">03 &middot; ENCODE</span>
             <h1 class="stage-heading">Receipt Preview</h1>
           </div>
           ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
@@ -5971,14 +6139,14 @@ function renderTayaEntryStage() {
   const slotHintText = isSharedDraft
     ? "Split equally among everyone who joins."
     : Number(itemDraft.price) > 0
-      ? `${Math.max(1, Math.floor(Number(itemDraft.qty) || 1))} slot${Math.max(1, Math.floor(Number(itemDraft.qty) || 1)) === 1 ? "" : "s"} \u00B7 ${formatPeso(Number(itemDraft.price) / Math.max(1, Math.floor(Number(itemDraft.qty) || 1)))} / slot`
+      ? `${Math.max(1, Math.floor(Number(itemDraft.qty) || 1))} slot${Math.max(1, Math.floor(Number(itemDraft.qty) || 1)) === 1 ? "" : "s"} \u00B7 ${formatPeso(roundUpCentavo(Number(itemDraft.price) / Math.max(1, Math.floor(Number(itemDraft.qty) || 1))))} / slot`
       : "Total line price for all slots.";
 
   return `
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>03 &middot; ENCODE</span>
+          <span class="stage-eyebrow">03 &middot; ENCODE</span>
           <h1 class="stage-heading">Encode Receipt</h1>
         </div>
         ${squadBtnHtml ? `<div class="stage-header-actions">${squadBtnHtml}</div>` : ""}
@@ -6047,10 +6215,12 @@ function renderTayaEntryStage() {
               class="text-input num"
               type="number"
               min="1"
+              max="${MAX_ITEM_QTY}"
               step="1"
               inputmode="numeric"
               value="${escapeHtml(itemDraft.qty)}"
             >
+            ${qtyValidationNote ? `<p id="qtyValidationNote" class="field-note" role="status">${escapeHtml(qtyValidationNote)}</p>` : ""}
           </div>
         ` : ""}
         <div class="field-group">
@@ -6062,6 +6232,7 @@ function renderTayaEntryStage() {
               class="text-input"
               type="number"
               min="0.01"
+              max="${MAX_ITEM_PRICE}"
               step="0.01"
               inputmode="decimal"
               value="${escapeHtml(itemDraft.price)}"
@@ -6102,6 +6273,7 @@ function renderTayaEntryStage() {
             <span class="input-unit input-unit-suffix" aria-hidden="true">%</span>
           </div>
           <p class="field-hint">0% if menu is VAT-inclusive.</p>
+          ${taxValidationNote ? `<p id="taxValidationNote" class="field-note" role="status">${escapeHtml(taxValidationNote)}</p>` : ""}
         </div>
 
         <div class="field-group">
@@ -6119,6 +6291,7 @@ function renderTayaEntryStage() {
             >
             <span class="input-unit input-unit-suffix" aria-hidden="true">%</span>
           </div>
+          ${serviceValidationNote ? `<p id="serviceValidationNote" class="field-note" role="status">${escapeHtml(serviceValidationNote)}</p>` : ""}
         </div>
       </div>
 
@@ -6131,6 +6304,7 @@ function renderTayaEntryStage() {
             class="text-input"
             type="number"
             min="0"
+            max="${MAX_ITEM_PRICE}"
             step="0.01"
             inputmode="decimal"
             value="${escapeHtml(formatNumberInput(state.flatFee))}"
@@ -6138,6 +6312,7 @@ function renderTayaEntryStage() {
           >
         </div>
         <p class="field-hint">Split among paying members only.</p>
+        ${flatFeeValidationNote ? `<p id="flatFeeValidationNote" class="field-note" role="status">${escapeHtml(flatFeeValidationNote)}</p>` : ""}
       </div>
 
       <div class="field-group">
@@ -6150,7 +6325,7 @@ function renderTayaEntryStage() {
               class="text-input"
               type="number"
               min="0"
-              ${isPercentDiscount ? 'max="100"' : ""}
+              max="${isPercentDiscount ? "100" : MAX_ITEM_PRICE}"
               step="0.01"
               inputmode="decimal"
               value="${escapeHtml(formatNumberInput(state.discountValue))}"
@@ -6175,6 +6350,7 @@ function renderTayaEntryStage() {
             >%</button>
           </div>
         </div>
+        ${discountValidationNote ? `<p id="discountValidationNote" class="field-note" role="status">${escapeHtml(discountValidationNote)}</p>` : ""}
       </div>
     </section>
 
@@ -6192,6 +6368,7 @@ function renderTayaEntryStage() {
             class="text-input"
             type="number"
             min="0.01"
+            max="${MAX_ITEM_PRICE}"
             step="0.01"
             inputmode="decimal"
             value="${escapeHtml(quickEqualDraft)}"
@@ -6224,14 +6401,16 @@ function renderPersonalShareCard(calc) {
   const tayaName = taya ? taya.name : "Taya";
 
   if (viewerShare.isTaya) {
-    const pillTone = calc.hostCovered || calc.allSettled ? "settled" : calc.totalUnclaimedSlots > 0 ? "amber" : "taya";
-    const pillText = calc.hostCovered
-      ? "Host Covered"
-      : calc.allSettled
-        ? "All Settled"
-        : calc.totalUnclaimedSlots > 0
-          ? `Needs ${calc.totalUnclaimedSlots}`
-          : "Taya Host";
+    const pillTone = calc.coveredByPromo || calc.hostCovered || calc.allSettled ? "settled" : calc.totalUnclaimedSlots > 0 ? "amber" : "taya";
+    const pillText = calc.coveredByPromo
+      ? "Promo Covered"
+      : calc.hostCovered
+        ? "Host Covered"
+        : calc.allSettled
+          ? "All Settled"
+          : calc.totalUnclaimedSlots > 0
+            ? `Needs ${calc.totalUnclaimedSlots}`
+            : "Taya Host";
 
     const expectedTotal = calc.tayaTotalExpected;
     const verifiedPct = expectedTotal > 0
@@ -6315,11 +6494,13 @@ function renderPersonalShareCard(calc) {
     `;
   }
 
-  const statusMeta = getStatusBadgeMeta(viewerShare.status);
-  const pillTone = viewerShare.status === "overpaid"
-    ? "refund"
-    : viewerShare.status === "settled"
-      ? "settled"
+  const statusMeta = calc.coveredByPromo
+    ? { label: "Promo Covered", tone: "libre" }
+    : getStatusBadgeMeta(viewerShare.status);
+  const pillTone = calc.coveredByPromo || viewerShare.status === "settled"
+    ? "settled"
+    : viewerShare.status === "overpaid"
+      ? "refund"
       : viewerShare.status === "pending" || viewerShare.status === "partial"
         ? "amber"
         : "taya";
@@ -6796,9 +6977,9 @@ function renderClaimSettleStage(calc) {
 
     const metaLine = isShared
       ? info.claimedCount > 0
-        ? `${formatPeso(info.unitCost)} each \u00B7 shared platter`
+        ? `${formatPeso(roundUpCentavo(info.unitCost))} each \u00B7 shared platter`
         : "Shared platter \u00B7 tap Join Split to claim"
-      : `${info.claimedCount}/${item.qty} claimed \u00B7 ${formatPeso(info.unitCost)} / slot`;
+      : `${info.claimedCount}/${item.qty} claimed \u00B7 ${formatPeso(roundUpCentavo(info.unitCost))} / slot`;
 
     const claimerChipsHtml = info.validClaims.length > 0
       ? info.validClaims.map((c) => {
@@ -7015,15 +7196,26 @@ function renderClaimSettleStage(calc) {
     </svg>
   `;
 
+  const receiptReadySub = calc.coveredByPromo
+    ? "&#8369;0.00 due &middot; Covered by promo/discount."
+    : calc.hostCovered
+      ? "100% treated by the host. Share or save a PNG."
+      : "Share the settled summary or save a PNG image.";
+  const receiptReadyPill = calc.coveredByPromo
+    ? "Covered by Promo"
+    : calc.hostCovered
+      ? "Host Covered"
+      : "Settled";
+
   const receiptReadyTopHtml = isBillDone
     ? `
       <section class="receipt-ready-card" aria-label="Final receipt export and next steps">
         <div class="receipt-ready-head">
           <div>
             <span class="receipt-ready-title">Bill Complete &middot; Receipt Ready</span>
-            <span class="receipt-ready-sub">Share the settled summary or save a PNG image.</span>
+            <span class="receipt-ready-sub">${receiptReadySub}</span>
           </div>
-          <span class="pill-tag" data-tone="libre">Settled</span>
+          <span class="pill-tag" data-tone="libre">${receiptReadyPill}</span>
         </div>
         <div class="export-actions-grid ${canNativeShare ? "has-native-share" : ""}">
           ${canNativeShare ? `
@@ -7052,11 +7244,20 @@ function renderClaimSettleStage(calc) {
     : "";
 
   const stageHeadingText = isBillDone ? "Receipt Settled" : "Claim &amp; Settle";
-  const stageSubcopyHtml = isBillDone
-    ? "Everyone&apos;s paid up. Share or start a new bill."
-    : live
-      ? `Locked to <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> &middot; live sync on.`
-      : `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate &mdash; switch friends above.`;
+  const stageSubcopyHtml = calc.coveredByPromo
+    ? "&#8369;0.00 due &middot; Covered by promo/discount."
+    : isBillDone
+      ? "Everyone&apos;s paid up. Share or start a new bill."
+      : live
+        ? `Locked to <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> &middot; live sync on.`
+        : `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate &mdash; switch friends above.`;
+
+  const roundingNoteHtml = calc.roundingSurplus >= 0.01
+    ? `<p class="rounding-note">Rounded up +${formatPeso(calc.roundingSurplus)} total (shares ${formatPeso(calc.squadSharesTotal)} vs receipt ${formatPeso(calc.totals.grandTotal)}) so Taya isn&apos;t short.</p>`
+    : "";
+  const squadHeaderTotalLabel = calc.roundingSurplus >= 0.01
+    ? `Receipt ${formatPeso(calc.totals.grandTotal)} &middot; Shares ${formatPeso(calc.squadSharesTotal)}`
+    : `Total ${formatPeso(calc.totals.grandTotal)}`;
 
   const showManageSquad = canManageSquad();
   const headerActionsHtml = (showManageSquad || canEditBill)
@@ -7072,7 +7273,7 @@ function renderClaimSettleStage(calc) {
     <header class="stage-header">
       <div class="stage-header-row">
         <div class="stage-title-stack">
-          <span class="stage-eyebrow"><span class="stage-eyebrow-dot" aria-hidden="true"></span>04 &middot; SETTLE</span>
+          <span class="stage-eyebrow">04 &middot; SETTLE</span>
           <h1 class="stage-heading">${stageHeadingText}</h1>
         </div>
         ${headerActionsHtml}
@@ -7086,7 +7287,7 @@ function renderClaimSettleStage(calc) {
 
     ${receiptReadyTopHtml}
 
-    <p class="rounding-note">Rounded up \u20B10.01 so Taya isn&apos;t short.</p>
+    ${roundingNoteHtml}
 
     ${renderWalletsSection()}
 
@@ -7129,7 +7330,7 @@ function renderClaimSettleStage(calc) {
     <section class="claim-section" aria-label="Squad share breakdown">
       <div class="squad-meta-row">
         <span>Squad shares (Option B)</span>
-        <span>Total ${formatPeso(calc.totals.grandTotal)}</span>
+        <span>${squadHeaderTotalLabel}</span>
       </div>
       <ul class="squad-shares-list" id="squadSharesList">${squadRowsHtml}</ul>
     </section>
@@ -7154,11 +7355,27 @@ function renderClaimSettleStage(calc) {
         </button>
       </div>
     ` : `
-      <div class="export-locked-box" role="status">
-        <p class="export-locked-note">Copy &amp; PNG unlock once everyone settles.</p>
-        <div class="export-actions-grid">
-          <button type="button" id="copySummaryBtn" class="btn-ghost export-summary-btn" disabled>Copy Text</button>
-          <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" disabled>Save PNG</button>
+      <div class="export-progress-box" role="status">
+        <div class="export-progress-head">
+          <span class="export-progress-label">Pending Collection</span>
+          <span class="pill-tag" data-tone="amber">${calc.totalUnclaimedSlots > 0 ? `${calc.totalUnclaimedSlots} unclaimed` : `${formatPeso(calc.tayaLeftToCollect)} left`}</span>
+        </div>
+        <p class="export-progress-note">Share now to collect &mdash; marked In Progress until everyone pays.</p>
+        <div class="export-actions-grid ${canNativeShare ? "has-native-share" : ""}">
+          ${canNativeShare ? `
+            <button type="button" id="shareSummaryBtn" class="btn-primary btn-accent export-summary-btn export-share-primary" data-export-action="share-receipt">
+              ${shareBtnSvg}
+              <span>Share</span>
+            </button>
+          ` : ""}
+          <button type="button" id="copySummaryBtn" class="btn-primary export-summary-btn" data-export-action="copy-text">
+            ${copyBtnSvg}
+            <span>Copy Text</span>
+          </button>
+          <button type="button" id="downloadPngBtn" class="btn-ghost export-summary-btn" data-export-action="save-png">
+            ${pngBtnSvg}
+            <span>Save PNG</span>
+          </button>
         </div>
       </div>
     `}
@@ -7361,10 +7578,59 @@ function bindTayaEntryEvents() {
     });
   }
 
+  const syncFieldNote = (noteId, message, containerEl) => {
+    let noteEl = document.getElementById(noteId);
+    if (!message) {
+      if (noteEl) noteEl.remove();
+      return;
+    }
+    if (!noteEl && containerEl) {
+      noteEl = document.createElement("p");
+      noteEl.id = noteId;
+      noteEl.className = "field-note";
+      noteEl.setAttribute("role", "status");
+      containerEl.appendChild(noteEl);
+    }
+    if (noteEl) noteEl.textContent = message;
+  };
+
   if (qtyInput) {
     qtyInput.addEventListener("input", (event) => {
       itemDraft.qty = event.target.value;
       clearInlineError();
+      const raw = String(event.target.value || "").trim();
+      const num = Number(raw);
+      if (raw !== "" && Number.isFinite(num) && num >= 1 && num <= MAX_ITEM_QTY && !/\./.test(raw) && Number.isInteger(num)) {
+        qtyValidationNote = "";
+        syncFieldNote("qtyValidationNote", "", qtyInput.closest(".field-group"));
+      }
+      updateSlotPriceHintUI();
+    });
+    qtyInput.addEventListener("blur", (event) => {
+      const raw = String(event.target.value || "").trim();
+      if (raw === "") {
+        qtyValidationNote = "";
+        syncFieldNote("qtyValidationNote", "", qtyInput.closest(".field-group"));
+        return;
+      }
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 1) {
+        itemDraft.qty = "1";
+        event.target.value = "1";
+        qtyValidationNote = "Quantity must be at least 1.";
+      } else if (/\./.test(raw) || !Number.isInteger(num)) {
+        const corrected = Math.min(MAX_ITEM_QTY, Math.max(1, Math.floor(num)));
+        itemDraft.qty = String(corrected);
+        event.target.value = String(corrected);
+        qtyValidationNote = "Whole numbers only \u2014 use Shared Platter for split dishes.";
+      } else if (num > MAX_ITEM_QTY) {
+        itemDraft.qty = String(MAX_ITEM_QTY);
+        event.target.value = String(MAX_ITEM_QTY);
+        qtyValidationNote = `Max quantity is ${MAX_ITEM_QTY.toLocaleString("en-PH")}.`;
+      } else {
+        qtyValidationNote = "";
+      }
+      syncFieldNote("qtyValidationNote", qtyValidationNote, qtyInput.closest(".field-group"));
       updateSlotPriceHintUI();
     });
   }
@@ -7417,17 +7683,29 @@ function bindTayaEntryEvents() {
   const taxInput = document.getElementById("taxPercentInput");
   if (taxInput) {
     taxInput.addEventListener("input", (event) => {
-      const parsed = Number(event.target.value);
-      state.taxPercent = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      state.taxPercent = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+      if (raw === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100)) {
+        taxValidationNote = "";
+        syncFieldNote("taxValidationNote", "", taxInput.closest(".field-group"));
+      }
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ tax_percent: state.taxPercent });
       updateEncodeTotalsUI();
       renderDock();
     });
-    taxInput.addEventListener("change", (event) => {
-      const parsed = Number(event.target.value);
-      state.taxPercent = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+    taxInput.addEventListener("blur", (event) => {
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0 || parsed > 100)) {
+        taxValidationNote = "0%\u2013100% max.";
+      } else {
+        taxValidationNote = "";
+      }
+      state.taxPercent = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
       event.target.value = formatNumberInput(state.taxPercent);
+      syncFieldNote("taxValidationNote", taxValidationNote, taxInput.closest(".field-group"));
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ tax_percent: state.taxPercent }, true);
       if (!isGliding) {
@@ -7440,17 +7718,29 @@ function bindTayaEntryEvents() {
   const serviceInput = document.getElementById("servicePercentInput");
   if (serviceInput) {
     serviceInput.addEventListener("input", (event) => {
-      const parsed = Number(event.target.value);
-      state.serviceChargePercent = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      state.serviceChargePercent = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+      if (raw === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100)) {
+        serviceValidationNote = "";
+        syncFieldNote("serviceValidationNote", "", serviceInput.closest(".field-group"));
+      }
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ service_charge_percent: state.serviceChargePercent });
       updateEncodeTotalsUI();
       renderDock();
     });
-    serviceInput.addEventListener("change", (event) => {
-      const parsed = Number(event.target.value);
-      state.serviceChargePercent = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
+    serviceInput.addEventListener("blur", (event) => {
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0 || parsed > 100)) {
+        serviceValidationNote = "0%\u2013100% max.";
+      } else {
+        serviceValidationNote = "";
+      }
+      state.serviceChargePercent = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 0;
       event.target.value = formatNumberInput(state.serviceChargePercent);
+      syncFieldNote("serviceValidationNote", serviceValidationNote, serviceInput.closest(".field-group"));
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ service_charge_percent: state.serviceChargePercent }, true);
       if (!isGliding) {
@@ -7463,17 +7753,31 @@ function bindTayaEntryEvents() {
   const flatFeeInput = document.getElementById("flatFeeInput");
   if (flatFeeInput) {
     flatFeeInput.addEventListener("input", (event) => {
-      const parsed = Number(event.target.value);
-      state.flatFee = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      state.flatFee = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_ITEM_PRICE, parsed)) : 0;
+      if (raw === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_ITEM_PRICE)) {
+        flatFeeValidationNote = "";
+        syncFieldNote("flatFeeValidationNote", "", flatFeeInput.closest(".field-group"));
+      }
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ flat_fee: state.flatFee });
       updateEncodeTotalsUI();
       renderDock();
     });
-    flatFeeInput.addEventListener("change", (event) => {
-      const parsed = Number(event.target.value);
-      state.flatFee = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    flatFeeInput.addEventListener("blur", (event) => {
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0)) {
+        flatFeeValidationNote = "Minimum is \u20B10.";
+      } else if (raw !== "" && parsed > MAX_ITEM_PRICE) {
+        flatFeeValidationNote = `Max fee is ${formatPeso(MAX_ITEM_PRICE)}.`;
+      } else {
+        flatFeeValidationNote = "";
+      }
+      state.flatFee = raw !== "" && Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_ITEM_PRICE, parsed)) : 0;
       event.target.value = formatNumberInput(state.flatFee);
+      syncFieldNote("flatFeeValidationNote", flatFeeValidationNote, flatFeeInput.closest(".field-group"));
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ flat_fee: state.flatFee }, true);
       if (!isGliding) {
@@ -7486,26 +7790,56 @@ function bindTayaEntryEvents() {
   const discountInput = document.getElementById("discountValueInput");
   if (discountInput) {
     discountInput.addEventListener("input", (event) => {
-      const parsed = Number(event.target.value);
-      let nextVal = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
-      if (state.discountType === "percent" && nextVal > 100) {
-        nextVal = 100;
-        event.target.value = "100";
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      const nextVal = raw !== "" && Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+      if (state.discountType === "percent") {
+        state.discountValue = Math.min(100, nextVal);
+        if (raw === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100)) {
+          discountValidationNote = "";
+          syncFieldNote("discountValidationNote", "", discountInput.closest(".field-group"));
+        }
+      } else {
+        const subtotal = computeBillTotals(state).billSubtotal;
+        const maxFixed = subtotal > 0 ? subtotal : MAX_ITEM_PRICE;
+        state.discountValue = Math.min(MAX_ITEM_PRICE, nextVal);
+        if (raw === "" || (Number.isFinite(parsed) && parsed >= 0 && parsed <= maxFixed)) {
+          discountValidationNote = "";
+          syncFieldNote("discountValidationNote", "", discountInput.closest(".field-group"));
+        }
       }
-      state.discountValue = nextVal;
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ discount_value: state.discountValue });
       updateEncodeTotalsUI();
       renderDock();
     });
-    discountInput.addEventListener("change", (event) => {
-      const parsed = Number(event.target.value);
-      let nextVal = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+    discountInput.addEventListener("blur", (event) => {
+      const raw = String(event.target.value || "").trim();
+      const parsed = Number(raw);
+      const subtotal = computeBillTotals(state).billSubtotal;
+      let nextVal = raw !== "" && Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
       if (state.discountType === "percent") {
+        if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0 || parsed > 100)) {
+          discountValidationNote = "0%\u2013100% max.";
+        } else {
+          discountValidationNote = "";
+        }
         nextVal = Math.min(100, nextVal);
+      } else if (raw !== "" && (!Number.isFinite(parsed) || parsed < 0)) {
+        discountValidationNote = "Minimum is \u20B10.";
+        nextVal = 0;
+      } else if (subtotal > 0 && nextVal > subtotal) {
+        discountValidationNote = "Capped at bill subtotal.";
+        nextVal = Number(subtotal.toFixed(2));
+      } else if (subtotal === 0 && nextVal > MAX_ITEM_PRICE) {
+        discountValidationNote = `Max discount is ${formatPeso(MAX_ITEM_PRICE)}.`;
+        nextVal = MAX_ITEM_PRICE;
+      } else {
+        discountValidationNote = "";
       }
       state.discountValue = nextVal;
       event.target.value = formatNumberInput(state.discountValue);
+      syncFieldNote("discountValidationNote", discountValidationNote, discountInput.closest(".field-group"));
       saveSession(state);
       if (isLiveMode()) scheduleLiveRoomFieldsSync({ discount_value: state.discountValue }, true);
       if (!isGliding) {

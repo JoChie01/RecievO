@@ -410,4 +410,72 @@ function makeSession(overrides = {}) {
   assert.equal(afterClaim.allSettled, false);
 }
 
-console.log("ALL 20 RECEIVO MATH & SECURITY SCENARIOS PASSED!");
+// 21. Dynamic rounding surplus (₱100 / 3 = ₱33.34 × 3 = ₱100.02 -> ₱0.02; exact split -> ₱0.00)
+{
+  const split3 = calculateShares(makeSession({
+    participants: [
+      { id: "p1", name: "Alex", isLibre: false },
+      { id: "p2", name: "Sam", isLibre: false },
+      { id: "p3", name: "Mia", isLibre: false }
+    ],
+    items: [{ id: "i1", name: "Cake", qty: 1, price: 100, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }, { participantId: "p3", slots: 1 }] }]
+  }));
+  assert.equal(split3.squadSharesTotal, 100.02);
+  assert.equal(split3.roundingSurplus, 0.02);
+
+  const split2 = calculateShares(makeSession({
+    items: [{ id: "i1", name: "Pizza", qty: 1, price: 100, splitMode: "shared", claims: [{ participantId: "p1", slots: 1 }, { participantId: "p2", slots: 1 }] }]
+  }));
+  assert.equal(split2.squadSharesTotal, 100);
+  assert.equal(split2.roundingSurplus, 0);
+}
+
+// 22. ₱0 grand total: empty receipt stays unsettled; promo-covered receipt settles cleanly (unless refund owed)
+{
+  const empty = calculateShares(makeSession({ items: [], discountValue: 100 }));
+  assert.equal(empty.coveredByPromo, false);
+  assert.equal(empty.allSettled, false);
+
+  const promo = makeSession({
+    discountType: "fixed",
+    discountValue: 100,
+    items: [{ id: "i1", name: "Meal", qty: 1, price: 100, splitMode: "qty", claims: [] }]
+  });
+  const promoRes = calculateShares(promo);
+  assert.equal(promoRes.totals.grandTotal, 0);
+  assert.equal(promoRes.coveredByPromo, true);
+  assert.equal(promoRes.allSettled, true);
+  assert.equal(promoRes.roundingSurplus, 0);
+
+  promo.payments.push({ id: "pay1", fromParticipantId: "p2", kind: "payment", amount: 50, method: "GCash", status: "verified" });
+  const promoWithPayment = calculateShares(promo);
+  assert.equal(promoWithPayment.coveredByPromo, false);
+  assert.equal(promoWithPayment.allSettled, false);
+  assert.equal(promoWithPayment.tayaRefundOwed, 50);
+}
+
+// 23. normalize() clamps absurd price/qty/fee/discount to MAX_ITEM_PRICE / MAX_ITEM_QTY
+{
+  const normStart = src.indexOf("function makeId(");
+  const normEnd = src.indexOf("function runOneTimeReleaseReset(");
+  const ctxNorm = vm.createContext({
+    URL,
+    window: { ReceivoCloud: { getSignedQrOriginPrefix: () => "" } },
+    STAGES: ["lobby", "roulette", "taya-entry", "claiming-settle"],
+    generateRoomCode: () => "RCV-TEST",
+    sanitizeDataImageUrl: () => ""
+  });
+  vm.runInContext(src.slice(normStart, normEnd), ctxNorm);
+  const absurd = ctxNorm.normalize(makeSession({
+    flatFee: 999999999,
+    discountType: "fixed",
+    discountValue: 999999999,
+    items: [{ id: "i1", name: "Typo", qty: 5000, price: 999999999999, splitMode: "qty", claims: [] }]
+  }));
+  assert.equal(absurd.items[0].price, 1000000);
+  assert.equal(absurd.items[0].qty, 1000);
+  assert.equal(absurd.flatFee, 1000000);
+  assert.equal(absurd.discountValue, 1000000);
+}
+
+console.log("ALL 23 RECEIVO MATH & SECURITY SCENARIOS PASSED!");

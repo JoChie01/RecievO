@@ -846,18 +846,19 @@ function resolveLiveRoomStepTransition({
 
   const prevRoomIdx = STAGES.indexOf(prevRoom);
   const nextRoomIdx = STAGES.indexOf(effectiveRoomStep);
-  const advancedToSettle =
-    effectiveRoomStep === "claiming-settle" &&
-    prevRoom !== "claiming-settle" &&
+  const advancedToRoulette =
+    effectiveRoomStep === "roulette" &&
+    prevRoom !== "roulette" &&
     prevRoomIdx !== -1 &&
     nextRoomIdx > prevRoomIdx &&
-    canEnterStage(freshSession, "claiming-settle");
+    !freshSession.tayaId &&
+    canEnterStage(freshSession, "roulette");
 
-  if (advancedToSettle) {
+  if (advancedToRoulette) {
     return {
-      nextLocalStep: "claiming-settle",
+      nextLocalStep: "roulette",
       effectiveRoomStep,
-      autoMovedToSettle: prevLocal !== "claiming-settle",
+      autoMovedToRoulette: prevLocal !== "roulette",
       forcedFallbackFrom: null,
       fallbackReason: ""
     };
@@ -867,7 +868,7 @@ function resolveLiveRoomStepTransition({
     return {
       nextLocalStep: prevLocal,
       effectiveRoomStep,
-      autoMovedToSettle: false,
+      autoMovedToRoulette: false,
       forcedFallbackFrom: null,
       fallbackReason: ""
     };
@@ -886,7 +887,7 @@ function resolveLiveRoomStepTransition({
   return {
     nextLocalStep: fallbackStep,
     effectiveRoomStep,
-    autoMovedToSettle: false,
+    autoMovedToRoulette: false,
     forcedFallbackFrom: prevLocal,
     fallbackReason
   };
@@ -1433,6 +1434,10 @@ function canManageSquad(session = state) {
   return !isLiveMode(session) || isLiveHost(session);
 }
 
+function canManageRoulette(session = state) {
+  return !isLiveMode(session) || isLiveHost(session);
+}
+
 function getParticipantRemovalGuard(participant, session = state) {
   if (!participant) return { canRemove: false, reason: "missing", label: "Unavailable" };
   if (session.tayaId && participant.id === session.tayaId) {
@@ -1485,8 +1490,8 @@ function isViewerTaya(session = state) {
   );
 }
 
-function isLiveWriteBlocked() {
-  return Boolean(isLiveMode() && liveConnectionStatus !== "connected");
+function isLiveWriteBlocked(session = state) {
+  return Boolean(isLiveMode(session) && liveConnectionStatus !== "connected");
 }
 
 function isClaimsLockedForViewer() {
@@ -2055,6 +2060,10 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
   tayaRerollUnlocked = false;
 
   if (isLiveMode()) {
+    if (!isLiveHost()) {
+      showToast("Only the Host can pick Taya in Live mode.", "warn");
+      return;
+    }
     if (isLiveWriteBlocked()) {
       showToast("Reconnecting\u2026 please wait.", "warn");
       return;
@@ -2208,12 +2217,20 @@ function isTayaRerollBlocked(session = state) {
 
 function requestRouletteSpin() {
   if (isSpinning) return;
-  if (isTayaRerollBlocked(state)) {
-    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
+  if (!canManageRoulette(state)) {
+    showToast("Only the Host can spin Roulette in Live mode.", "warn");
     return;
   }
-  if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
-    showToast("Only the Host or current Taya can spin Roulette in Live mode.", "warn");
+  if (isLiveWriteBlocked()) {
+    showToast("Reconnecting\u2026 please wait.", "warn");
+    return;
+  }
+  if (isSessionSettled(state)) {
+    showToast("Bill is settled — Taya is finalized.", "warn");
+    return;
+  }
+  if (isTayaRerollBlocked(state)) {
+    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
     return;
   }
   const payers = getPayingMembers();
@@ -2239,12 +2256,20 @@ function requestRouletteSpin() {
 
 function requestDirectPickTaya(participantId) {
   if (isSpinning) return;
-  if (isTayaRerollBlocked(state)) {
-    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
+  if (!canManageRoulette(state)) {
+    showToast("Only the Host can pick Taya in Live mode.", "warn");
     return;
   }
-  if (isLiveMode() && !isLiveHost() && !isViewerTaya()) {
-    showToast("Only the Host or current Taya can pick Taya in Live mode.", "warn");
+  if (isLiveWriteBlocked()) {
+    showToast("Reconnecting\u2026 please wait.", "warn");
+    return;
+  }
+  if (isSessionSettled(state)) {
+    showToast("Bill is settled — Taya is finalized.", "warn");
+    return;
+  }
+  if (isTayaRerollBlocked(state)) {
+    showToast("Taya is locked while settling — tap Unlock Reroll first.", "warn");
     return;
   }
   const target = getParticipant(participantId);
@@ -4439,15 +4464,16 @@ function deferLiveRenderUntilBlur(el, popStamp = false) {
       liveRenderDeferred = false;
       liveDeferredPopStamp = false;
       if (
-        pendingAutoAdvanceStep === "claiming-settle" &&
-        state.roomStep === "claiming-settle" &&
-        state.currentStep !== "claiming-settle" &&
-        canEnterStage(state, "claiming-settle")
+        pendingAutoAdvanceStep === "roulette" &&
+        state.roomStep === "roulette" &&
+        state.currentStep !== "roulette" &&
+        !state.tayaId &&
+        canEnterStage(state, "roulette")
       ) {
         pendingAutoAdvanceStep = null;
         cancelRouletteSpin();
-        state.currentStep = "claiming-settle";
-        showToast("Receipt is ready \u2014 tap what you ate!");
+        state.currentStep = "roulette";
+        showToast("Time to pick the Taya!");
         render({ popStamp: true });
         if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
           window.scrollTo({ top: 0, behavior: "auto" });
@@ -4506,9 +4532,9 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       }
     } else if (isTypingInForm && !renderOpts.focusId) {
       fresh.currentStep = previousLocalStep;
-      if (nav.autoMovedToSettle) {
-        pendingAutoAdvanceStep = "claiming-settle";
-      } else if (nav.effectiveRoomStep !== "claiming-settle") {
+      if (nav.autoMovedToRoulette) {
+        pendingAutoAdvanceStep = "roulette";
+      } else if (nav.effectiveRoomStep !== "roulette" || Boolean(fresh.tayaId)) {
         pendingAutoAdvanceStep = null;
       }
       state = normalize(fresh);
@@ -4521,9 +4547,9 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       liveDeferredPopStamp = false;
       deferredBlurTarget = null;
       state = normalize(fresh);
-      if (nav.autoMovedToSettle) {
+      if (nav.autoMovedToRoulette) {
         cancelRouletteSpin();
-        showToast("Receipt is ready \u2014 tap what you ate!");
+        showToast("Time to pick the Taya!");
         render({ popStamp: true, ...renderOpts });
         if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
           window.scrollTo({ top: 0, behavior: "auto" });
@@ -5701,7 +5727,11 @@ function getStampInfo(session, calc = null) {
     if (taya) {
       return { text: `${taya.name.toUpperCase()} IS TAYA`, sub: "DESIGNATED PAYER", tone: "orange" };
     }
-    return { text: "PICK TAYA", sub: "SPIN OR DIRECT PICK", tone: "amber" };
+    return {
+      text: "PICK TAYA",
+      sub: canManageRoulette(session) ? "SPIN OR DIRECT PICK" : "WAITING FOR HOST",
+      tone: "amber"
+    };
   }
 
   if (session.currentStep === "taya-entry") {
@@ -5787,10 +5817,13 @@ function getDockConfig(session, calc = null) {
       };
     }
 
+    const canSpin = canManageRoulette(session);
     return {
-      status: `${payers.length} eligible · spin or direct pick`,
+      status: canSpin
+        ? `${payers.length} eligible · spin or direct pick`
+        : "Waiting for Host to spin",
       actionLabel: "Spin",
-      actionEnabled: payers.length >= 2,
+      actionEnabled: canSpin && payers.length >= 2 && !isLiveWriteBlocked(session),
       onAction: () => requestRouletteSpin()
     };
   }
@@ -6284,7 +6317,8 @@ function renderRouletteStage() {
   const tayaAutoLocked = isTayaPickerLocked(state);
   const isBillSettled = isSessionSettled(state);
   const tayaBlocked = isBillSettled || isTayaRerollBlocked(state);
-  const canManageTaya = !isLiveMode() || ((isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked());
+  const isRouletteController = canManageRoulette(state);
+  const canManageTaya = isRouletteController && !isLiveWriteBlocked();
   const drumCaption = isBillSettled
     ? "BILL SETTLED · TAYA FINALIZED"
     : tayaBlocked
@@ -6297,25 +6331,27 @@ function renderRouletteStage() {
 
   const canOperateRoulette = !tayaBlocked && canManageTaya;
   const canDirectPick = !tayaBlocked && canManageTaya;
-  const directPickButtons = payers
-    .map((p) => {
-      const selected = p.id === state.tayaId;
-      return `
-        <button
-          type="button"
-          class="pick-btn"
-          data-action="direct-pick"
-          data-id="${escapeHtml(p.id)}"
-          aria-pressed="${selected ? "true" : "false"}"
-          ${!canDirectPick ? "disabled" : ""}
-        >
-          <span class="avatar-chip" data-variant="${selected ? "taya" : "default"}" aria-hidden="true">${escapeHtml(getInitials(p.name))}</span>
-          <span class="pick-btn-name">${escapeHtml(p.name)}</span>
-          ${selected ? `<span class="pill-tag" data-tone="taya">Taya</span>` : ""}
-        </button>
-      `;
-    })
-    .join("");
+  const directPickButtons = isRouletteController
+    ? payers
+        .map((p) => {
+          const selected = p.id === state.tayaId;
+          return `
+            <button
+              type="button"
+              class="pick-btn"
+              data-action="direct-pick"
+              data-id="${escapeHtml(p.id)}"
+              aria-pressed="${selected ? "true" : "false"}"
+              ${!canDirectPick ? "disabled" : ""}
+            >
+              <span class="avatar-chip" data-variant="${selected ? "taya" : "default"}" aria-hidden="true">${escapeHtml(getInitials(p.name))}</span>
+              <span class="pick-btn-name">${escapeHtml(p.name)}</span>
+              ${selected ? `<span class="pill-tag" data-tone="taya">Taya</span>` : ""}
+            </button>
+          `;
+        })
+        .join("")
+    : "";
 
   const lockBannerHtml = tayaAutoLocked || isBillSettled
     ? `
@@ -6343,6 +6379,43 @@ function renderRouletteStage() {
     `
     : "";
 
+  const subcopyHtml = isBillSettled
+    ? "Bill settled &mdash; Taya is finalized."
+    : tayaBlocked
+      ? (isRouletteController ? "Locked while settling. Tap Unlock Reroll to switch." : "Locked while settling.")
+      : !isRouletteController
+        ? (isCrowned ? `${escapeHtml(currentTaya.name)} is the Taya.` : "Waiting for Host to spin.")
+        : isLiveWriteBlocked()
+          ? "Reconnecting&hellip; please wait."
+          : "Spin or tap who fronted the bill.";
+
+  const showUnpickedPlaceholder = !isRouletteController && !isCrowned;
+  const drumCandidateHtml = showUnpickedPlaceholder
+    ? `<span class="drum-name" id="drumName">Not picked yet</span>`
+    : `
+      <span class="avatar-chip" id="drumAvatar" data-variant="${isCrowned ? "taya" : "default"}" aria-hidden="true">${escapeHtml(getInitials(displayCandidate.name))}</span>
+      <span class="drum-name" id="drumName">${escapeHtml(displayCandidate.name)}</span>
+    `;
+
+  const spinButtonHtml = isRouletteController
+    ? `
+      <button type="button" id="spinDrumBtn" class="btn-primary btn-accent drum-spin-btn" ${!canOperateRoulette ? "disabled" : ""}>
+        ${tayaBlocked ? "Taya Locked" : isCrowned ? "Spin Again" : "Spin the Drum"}
+      </button>
+    `
+    : "";
+
+  const directPickSectionHtml = isRouletteController
+    ? `
+      <div class="direct-pick-section">
+        <span class="field-label">${tayaBlocked ? "Squad payers (locked while settling)" : "Or 1-tap direct pick"}</span>
+        <div class="direct-pick-grid" id="directPickGrid">
+          ${directPickButtons}
+        </div>
+      </div>
+    `
+    : "";
+
   return `
     <header class="stage-header">
       <div class="stage-header-row">
@@ -6351,7 +6424,7 @@ function renderRouletteStage() {
           <h1 class="stage-heading">${tayaBlocked ? "Taya Locked" : "Pick the Taya"}</h1>
         </div>
       </div>
-      <p class="stage-subcopy">${isBillSettled ? "Bill settled &mdash; Taya is finalized." : tayaBlocked ? "Locked while settling. Tap Unlock Reroll to switch." : canOperateRoulette ? "Spin or tap who fronted the bill." : "Waiting for Host or Taya to spin."}</p>
+      <p class="stage-subcopy">${subcopyHtml}</p>
     </header>
 
     ${lockBannerHtml}
@@ -6361,23 +6434,15 @@ function renderRouletteStage() {
         <svg class="drum-notch drum-notch-left" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M0 0L10 6L0 12Z"/></svg>
         <svg class="drum-notch drum-notch-right" viewBox="0 0 10 12" fill="currentColor" aria-hidden="true"><path d="M10 0L0 6L10 12Z"/></svg>
         <div class="drum-candidate" id="drumCandidate">
-          <span class="avatar-chip" id="drumAvatar" data-variant="${isCrowned ? "taya" : "default"}" aria-hidden="true">${escapeHtml(getInitials(displayCandidate.name))}</span>
-          <span class="drum-name" id="drumName">${escapeHtml(displayCandidate.name)}</span>
+          ${drumCandidateHtml}
         </div>
         <span class="drum-caption" id="drumCaption">${escapeHtml(drumCaption)}</span>
       </div>
 
-      <button type="button" id="spinDrumBtn" class="btn-primary btn-accent drum-spin-btn" ${!canOperateRoulette ? "disabled" : ""}>
-        ${tayaBlocked ? "Taya Locked" : isCrowned ? "Spin Again" : "Spin the Drum"}
-      </button>
+      ${spinButtonHtml}
     </div>
 
-    <div class="direct-pick-section">
-      <span class="field-label">${tayaBlocked ? "Squad payers (locked while settling)" : "Or 1-tap direct pick"}</span>
-      <div class="direct-pick-grid" id="directPickGrid">
-        ${directPickButtons}
-      </div>
-    </div>
+    ${directPickSectionHtml}
 
     ${libreNoteHtml}
   `;
@@ -7941,6 +8006,10 @@ function bindRouletteEvents() {
   const toggleLockBtn = document.getElementById("toggleTayaRerollLockBtn");
   if (toggleLockBtn) {
     toggleLockBtn.addEventListener("click", () => {
+      if (!canManageRoulette(state)) {
+        showToast("Only the Host can pick Taya in Live mode.", "warn");
+        return;
+      }
       SoundFX.playClick();
       tayaRerollUnlocked = !tayaRerollUnlocked;
       if (tayaRerollUnlocked) {

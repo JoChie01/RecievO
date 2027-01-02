@@ -326,6 +326,14 @@ def check_static_and_security() -> int:
     for removed_dot in ["stage-eyebrow-dot", "go-live-dot", "role-led", "live-status-dot"]:
         expect(removed_dot not in html and removed_dot not in css and removed_dot not in app, f"Removed decorative dot class still present: {removed_dot}")
     expect(".toast::before" not in css, "Removed decorative toast dot must not be present in styles.css")
+    expect("Waiting for Host or Taya to spin." not in app, "Old 'Waiting for Host or Taya to spin.' wording must be removed")
+    expect("Only the Host or current Taya can" not in app, "Old 'Only the Host or current Taya can...' messages must be updated")
+    expect("Waiting for Host to spin" in app, "app.js must show 'Waiting for Host to spin'")
+    expect("Not picked yet" in app, "app.js must show 'Not picked yet' for non-Hosts before Taya is picked")
+    expect("is the Taya." in app, "app.js must show '[name] is the Taya.' for non-Hosts after Taya is picked")
+    expect("autoMovedToSettle" not in app and "autoMovedToRoulette" in app, "app.js must auto-move only on Roulette with empty tayaId, never Claim & Settle")
+    expect("Only the Host can spin Roulette in Live mode." in app, "app.js must enforce Host-only Roulette spin message")
+    expect("Only the Host can pick Taya in Live mode." in app, "app.js must enforce Host-only direct-pick Taya message")
 
     # WCAG AA contrast checks for muted helper text & guide visual preview elements
     muted_pairs = [
@@ -398,6 +406,11 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
+    crown_taya_block = app_src[app_src.index("function crownTaya(") : app_src.index("function updateDrumVisual(")]
+    roulette_actions_block = app_src[app_src.index("function requestRouletteSpin(") : app_src.index("/* --------------------------------------------------------------------------\n   6. Stage 3 Actions:")]
+    totals_ledger_block = app_src[app_src.index("function renderTotalsLedgerHtml(") : app_src.index("function updateEncodeTotalsUI(")]
+    roulette_render_block = app_src[app_src.index("function renderRouletteStage(") : app_src.index("function renderPendingTayaHandoffBannerHtml(")]
+    taya_entry_render_block = app_src[app_src.index("function renderTayaEntryStage(") : app_src.index("function renderGuestUpgradeStripHtml(")]
     settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
     squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
     settle_helpers_block = (
@@ -523,7 +536,13 @@ var authUser = null;
 var SessionStore = {{
   isLive: function(s) {{ return Boolean(s && s.sessionMode === "cloud-room" && s.liveRoomId); }},
   adapters: {{
-    cloud: {{ fetchRoom: function() {{ return Promise.resolve(null); }} }},
+    cloud: {{
+      fetchRoom: function() {{ return Promise.resolve(null); }},
+      reassignTaya: function(roomId, participantId, clearPayments) {{
+        testReassignTayaCalls.push({{ roomId: roomId, participantId: participantId, clearPayments: Boolean(clearPayments) }});
+        return Promise.resolve({{ ok: true }});
+      }}
+    }},
     local: {{ load: function() {{ return createBlankSession(); }} }}
   }}
 }};
@@ -564,6 +583,20 @@ var liveDeferredPopStamp = false;
 var deferredBlurTarget = null;
 var testRenderSpy = null;
 var testToasts = [];
+var testRouletteSpinCalls = [];
+var testReassignTayaCalls = [];
+var SoundFX = {{ playWinChime: function() {{}}, playClick: function() {{}}, playRouletteTick: function() {{}} }};
+var editingItemId = null;
+var itemDraft = {{ name: "", qty: "1", price: "", splitMode: "qty" }};
+var itemFormError = "";
+var qtyValidationNote = "";
+var taxValidationNote = "";
+var serviceValidationNote = "";
+var flatFeeValidationNote = "";
+var discountValidationNote = "";
+var quickEqualDraft = "";
+function runRouletteSpin(clearPayments) {{ testRouletteSpinCalls.push({{ clearPayments: Boolean(clearPayments) }}); }}
+function confirmTap(_key, _msg, onConfirm) {{ if (typeof onConfirm === "function") onConfirm(); }}
 function render(opts) {{ if (typeof testRenderSpy === "function") testRenderSpy(opts); }}
 function renderChrome() {{}}
 function renderInviteDialogBody() {{}}
@@ -577,8 +610,13 @@ function getDefaultPayMethodForWallet() {{ return "GCash"; }}
 function canUseNativeShare() {{ return false; }}
 function prefersReducedMotion() {{ return true; }}
 {settle_helpers_block}
+{crown_taya_block}
+{roulette_actions_block}
+{totals_ledger_block}
 {schedule_sync_block}
 {squad_btn_block}
+{roulette_render_block}
+{taya_entry_render_block}
 {stamp_dock_block}
 {settle_render_block}
 {live_banner_chrome_block}
@@ -1565,7 +1603,7 @@ test("U24 Claim & Settle scroll anchor prevents screen jump on remote Live Room 
   }}
 }});
 
-test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, uses neutral banner copy, keeps payment enabled during Encode, and handles late joiners & invalid screens", () => {{
+test("U25 Live Mode navigation auto-moves ONLY on advance to Roulette with empty tayaId, shows Settle banner instead of auto-moving, keeps payment enabled during Encode, and handles late joiners & invalid screens", () => {{
   var prevState = state;
   var prevAuth = authUser;
   var prevPending = pendingJoinLookup;
@@ -1586,17 +1624,59 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
       ],
       items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}] }}]
     }});
+    var liveNoTaya = Object.assign({{}}, liveBase, {{ tayaId: null, tayaUid: null, items: [] }});
 
-    // 1. Non-settle transitions keep member on current screen (never yanked)
-    var rLobbyToRoulette = resolveLiveRoomStepTransition({{
+    // 1. Advancing lobby -> roulette with EMPTY tayaId auto-moves member to Roulette
+    var rLobbyToRouletteEmpty = resolveLiveRoomStepTransition({{
+      previousLocalStep: "lobby",
+      previousRoomStep: "lobby",
+      freshSession: liveNoTaya,
+      rawRoomStep: "roulette"
+    }});
+    eq(rLobbyToRouletteEmpty.nextLocalStep, "roulette", "auto-moves to roulette when tayaId is empty");
+    eq(rLobbyToRouletteEmpty.effectiveRoomStep, "roulette");
+    eq(rLobbyToRouletteEmpty.autoMovedToRoulette, true);
+    eq(rLobbyToRouletteEmpty.forcedFallbackFrom, null);
+
+    // Already on Roulette when room advances lobby -> roulette with empty tayaId: no redundant auto-move
+    var rAlreadyOnRoulette = resolveLiveRoomStepTransition({{
+      previousLocalStep: "roulette",
+      previousRoomStep: "lobby",
+      freshSession: liveNoTaya,
+      rawRoomStep: "roulette"
+    }});
+    eq(rAlreadyOnRoulette.nextLocalStep, "roulette");
+    eq(rAlreadyOnRoulette.autoMovedToRoulette, false);
+
+    // Member peeking back at Lobby while roomStep was ALREADY roulette (empty tayaId) is NOT yanked back
+    var rPeekLobbyDuringRoulette = resolveLiveRoomStepTransition({{
+      previousLocalStep: "lobby",
+      previousRoomStep: "roulette",
+      freshSession: liveNoTaya,
+      rawRoomStep: "roulette"
+    }});
+    eq(rPeekLobbyDuringRoulette.nextLocalStep, "lobby");
+    eq(rPeekLobbyDuringRoulette.autoMovedToRoulette, false);
+
+    // 2. Once a Taya exists, advancing to roulette does NOT auto-move (shows banner instead)
+    var rLobbyToRouletteWithTaya = resolveLiveRoomStepTransition({{
       previousLocalStep: "lobby",
       previousRoomStep: "lobby",
       freshSession: liveBase,
       rawRoomStep: "roulette"
     }});
-    eq(rLobbyToRoulette.nextLocalStep, "lobby");
-    eq(rLobbyToRoulette.effectiveRoomStep, "roulette");
-    eq(rLobbyToRoulette.autoMovedToSettle, false);
+    eq(rLobbyToRouletteWithTaya.nextLocalStep, "lobby", "does NOT auto-move to roulette once a Taya exists");
+    eq(rLobbyToRouletteWithTaya.effectiveRoomStep, "roulette");
+    eq(rLobbyToRouletteWithTaya.autoMovedToRoulette, false);
+
+    var rBackToRouletteWithTaya = resolveLiveRoomStepTransition({{
+      previousLocalStep: "claiming-settle",
+      previousRoomStep: "claiming-settle",
+      freshSession: liveBase,
+      rawRoomStep: "roulette"
+    }});
+    eq(rBackToRouletteWithTaya.nextLocalStep, "claiming-settle");
+    eq(rBackToRouletteWithTaya.autoMovedToRoulette, false);
 
     var rRouletteToEncode = resolveLiveRoomStepTransition({{
       previousLocalStep: "lobby",
@@ -1606,7 +1686,7 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
     }});
     eq(rRouletteToEncode.nextLocalStep, "lobby");
     eq(rRouletteToEncode.effectiveRoomStep, "taya-entry");
-    eq(rRouletteToEncode.autoMovedToSettle, false);
+    eq(rRouletteToEncode.autoMovedToRoulette, false);
 
     var rBackToEncode = resolveLiveRoomStepTransition({{
       previousLocalStep: "claiming-settle",
@@ -1616,10 +1696,10 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
     }});
     eq(rBackToEncode.nextLocalStep, "claiming-settle", "member stays on Claim & Settle when Host/Taya clicks Edit Bill");
     eq(rBackToEncode.effectiveRoomStep, "taya-entry");
-    eq(rBackToEncode.autoMovedToSettle, false);
+    eq(rBackToEncode.autoMovedToRoulette, false);
     eq(rBackToEncode.forcedFallbackFrom, null);
 
-    // 2. Advancing to Claim & Settle auto-moves members who are on earlier steps
+    // 3. Advancing to Claim & Settle does NOT auto-move; members stay put and see the Go to Settle banner
     ["lobby", "roulette", "taya-entry"].forEach((fromStep) => {{
       var adv = resolveLiveRoomStepTransition({{
         previousLocalStep: fromStep,
@@ -1627,31 +1707,18 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
         freshSession: liveBase,
         rawRoomStep: "claiming-settle"
       }});
-      eq(adv.nextLocalStep, "claiming-settle", "auto-moves from " + fromStep + " to claiming-settle");
-      eq(adv.autoMovedToSettle, true);
+      eq(adv.nextLocalStep, fromStep, "does NOT auto-move from " + fromStep + " to claiming-settle");
+      eq(adv.effectiveRoomStep, "claiming-settle");
+      eq(adv.autoMovedToRoulette, false);
+      eq(adv.forcedFallbackFrom, null);
+      var b = getLiveRoomStepBannerInfo(normalize(Object.assign({{}}, liveBase, {{ currentStep: fromStep, roomStep: "claiming-settle" }})));
+      ok(b !== null, "Settle banner appears on " + fromStep);
+      eq(b.text, "Bill is ready to claim & settle");
+      eq(b.actionLabel, "Go to Settle");
+      eq(b.targetStep, "claiming-settle");
     }});
 
-    // Already on Claim & Settle when room returns taya-entry -> claiming-settle: no redundant auto-move
-    var alreadySettle = resolveLiveRoomStepTransition({{
-      previousLocalStep: "claiming-settle",
-      previousRoomStep: "taya-entry",
-      freshSession: liveBase,
-      rawRoomStep: "claiming-settle"
-    }});
-    eq(alreadySettle.nextLocalStep, "claiming-settle");
-    eq(alreadySettle.autoMovedToSettle, false);
-
-    // Member peeking at Lobby while roomStep was ALREADY claiming-settle is NOT yanked back
-    var peekLobby = resolveLiveRoomStepTransition({{
-      previousLocalStep: "lobby",
-      previousRoomStep: "claiming-settle",
-      freshSession: liveBase,
-      rawRoomStep: "claiming-settle"
-    }});
-    eq(peekLobby.nextLocalStep, "lobby");
-    eq(peekLobby.autoMovedToSettle, false);
-
-    // 3. Neutral banner wording across all 4 roomStep values & hidden when matched/offline
+    // 4. Neutral banner wording across all 4 roomStep values & hidden when matched/offline
     var cases = [
       ["claiming-settle", "taya-entry", "The receipt is being edited", "Go to Encode"],
       ["claiming-settle", "lobby", "The squad list is being updated", "Go to Lobby"],
@@ -1669,7 +1736,7 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
     eq(getLiveRoomStepBannerInfo(normalize(Object.assign({{}}, liveBase, {{ currentStep: "claiming-settle", roomStep: "claiming-settle" }}))), null, "hidden when steps match");
     eq(getLiveRoomStepBannerInfo(normalize(Object.assign({{}}, liveBase, {{ sessionMode: "pass-around", liveRoomId: null, currentStep: "claiming-settle", roomStep: "taya-entry" }}))), null, "hidden offline");
 
-    // 4. Payment form shows non-disabling editing notice while roomStep === "taya-entry"
+    // 5. Payment form shows non-disabling editing notice while roomStep === "taya-entry"
     state = normalize(Object.assign({{}}, liveBase, {{ currentStep: "claiming-settle", roomStep: "taya-entry" }}));
     var repayHtmlEdit = renderMemberRepaymentSection(calculateShares(state));
     ok(repayHtmlEdit.indexOf('id="repayEditingNotice"') > -1 && repayHtmlEdit.indexOf("Bill is being edited. Amounts may change.") > -1, "renders editing notice");
@@ -1680,7 +1747,10 @@ test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, use
     var repayHtmlNormal = renderMemberRepaymentSection(calculateShares(state));
     ok(repayHtmlNormal.indexOf('id="repayEditingNotice" class="repay-editing-notice" role="status" hidden>') > -1, "notice hidden when roomStep=claiming-settle");
 
-    // 5. Late joiner clamping & invalid-screen fallbacks
+    // 6. Late joiner starting on room's current valid step + invalid-screen forced fallbacks
+    eq(clampStageToValid(liveBase, "claiming-settle"), "claiming-settle", "late joiner starts on claiming-settle when valid");
+    eq(clampStageToValid(liveBase, "taya-entry"), "taya-entry", "late joiner starts on taya-entry when valid");
+    eq(clampStageToValid(liveNoTaya, "roulette"), "roulette", "late joiner starts on roulette when valid");
     var noItems = Object.assign({{}}, liveBase, {{ items: [] }});
     eq(clampStageToValid(noItems, "claiming-settle"), "taya-entry", "late joiner clamps stale claiming-settle to taya-entry when 0 items");
     var fallItems = resolveLiveRoomStepTransition({{
@@ -1898,6 +1968,222 @@ test("P02 Stress: QR Version 10 SVG generation < 100ms", () => {{
 
 // === F. ASYNC MOCKED SUPABASE-CLIENT FAILURE, RECOVERY & CONCURRENCY TESTS ===
 var asyncTests = [];
+asyncTests.push(["U33 Live Mode Roulette is Host-only: non-Host Taya sees member Roulette UI and retains Taya permissions", async () => {{
+  var prevState = state;
+  var prevAuth = authUser;
+  var prevConn = liveConnectionStatus;
+  var prevUnlock = tayaRerollUnlocked;
+  var prevEmergency = hostEmergencyEditMode;
+  var prevFetchRoom = SessionStore.adapters.cloud.fetchRoom;
+  var prevDoc = globalThis.document;
+  var flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
+  try {{
+    globalThis.document = {{ activeElement: null, getElementById: function() {{ return null; }} }};
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      return Promise.resolve(Object.assign({{}}, state));
+    }};
+    liveConnectionStatus = "connected";
+    tayaRerollUnlocked = false;
+    hostEmergencyEditMode = false;
+
+    var makeLiveRoulette = function(overrides) {{
+      return Object.assign(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "room_roulette_1",
+        rawRoomCode: "RLT123",
+        roomCode: "RCV-RLT123",
+        hostUid: "u_host",
+        tayaUid: "u_taya",
+        tayaId: "p2",
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "roulette",
+        roomStep: "roulette",
+        participants: [
+          {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+          {{ id: "p2", name: "Sam", isLibre: false, userId: "u_taya" }},
+          {{ id: "p3", name: "Ben", isLibre: false, userId: "u_guest" }}
+        ],
+        items: [],
+        payments: [],
+        tayaWallets: []
+      }}), overrides || {{}});
+    }};
+
+    // 1. Non-Host Taya (Sam, u_taya) on Roulette with Taya crowned -> identical UI to regular member (Ben, u_guest)
+    authUser = {{ id: "u_taya", is_anonymous: true }};
+    state = makeLiveRoulette();
+    eq(isLiveHost(state), false, "non-Host Taya is not Host");
+    eq(isActualTaya(state), true, "non-Host Taya is still actual Taya");
+    eq(isViewerTaya(state), true, "non-Host Taya retains isViewerTaya()");
+    eq(canManageRoulette(state), false, "non-Host Taya cannot manage Roulette in Live Mode");
+    var tayaRouletteHtml = renderRouletteStage();
+
+    authUser = {{ id: "u_guest", is_anonymous: true }};
+    state = makeLiveRoulette({{ myParticipantId: "p3", activeViewerId: "p3" }});
+    eq(isViewerTaya(state), false, "regular guest is not Taya");
+    eq(canManageRoulette(state), false, "regular guest cannot manage Roulette");
+    var guestRouletteHtml = renderRouletteStage();
+
+    eq(tayaRouletteHtml, guestRouletteHtml, "non-Host Taya sees the exact same Roulette screen as other members");
+    ok(!tayaRouletteHtml.includes('id="spinDrumBtn"'), "non-Host Taya sees no Spin / Spin Again button");
+    ok(!tayaRouletteHtml.includes("Spin the Drum") && !tayaRouletteHtml.includes("Spin Again"), "no Spin/Spin Again text for non-Host Taya");
+    ok(!tayaRouletteHtml.includes('id="directPickGrid"') && !tayaRouletteHtml.includes('data-action="direct-pick"'), "no direct-pick controls for non-Host Taya");
+    ok(!tayaRouletteHtml.includes('id="toggleTayaRerollLockBtn"'), "no Unlock Reroll button for non-Host Taya");
+    ok(tayaRouletteHtml.includes("Sam is the Taya."), "after Taya is picked, non-Host subtitle says '[name] is the Taya.'");
+    ok(!tayaRouletteHtml.includes("Waiting for Host to spin."), "picked Taya does not show Waiting for Host to spin");
+    ok(!tayaRouletteHtml.includes("Waiting for Host or Taya"), "old Host-or-Taya subcopy is gone");
+    ok(tayaRouletteHtml.includes('id="drumName">Sam<'), "drum shows crowned Taya name");
+
+    // When Taya IS crowned, non-Host Taya and regular member both get dock Next -> to enter Encode
+    authUser = {{ id: "u_taya", is_anonymous: true }};
+    state = makeLiveRoulette();
+    var dockCrownedTaya = getDockConfig(state);
+    eq(dockCrownedTaya.actionLabel, "Next \u2192");
+    eq(dockCrownedTaya.actionEnabled, true, "non-Host Taya can advance from Roulette to Encode");
+
+    // 2. Non-Host Taya attempting spin, direct-pick, or crownTaya directly is blocked with Host-only messages
+    testToasts = [];
+    testRouletteSpinCalls = [];
+    testReassignTayaCalls = [];
+    requestRouletteSpin();
+    eq(testRouletteSpinCalls.length, 0, "requestRouletteSpin must not spin for non-Host Taya");
+    eq(testToasts[testToasts.length - 1].msg, "Only the Host can spin Roulette in Live mode.");
+
+    requestDirectPickTaya("p1");
+    eq(testReassignTayaCalls.length, 0, "requestDirectPickTaya must not pick for non-Host Taya");
+    eq(testToasts[testToasts.length - 1].msg, "Only the Host can pick Taya in Live mode.");
+
+    crownTaya("p1", false, false);
+    eq(testReassignTayaCalls.length, 0, "crownTaya must not reassign for non-Host Taya");
+    eq(testToasts[testToasts.length - 1].msg, "Only the Host can pick Taya in Live mode.");
+
+    // 3. Before Taya is picked (or even with stale tayaUid while tayaId is null), dock 'Spin' is disabled and drum shows 'Not picked yet'
+    authUser = {{ id: "u_taya", is_anonymous: true }};
+    state = makeLiveRoulette({{ tayaId: null, tayaUid: "u_taya" }});
+    var dockNoTayaNonHost = getDockConfig(state);
+    eq(dockNoTayaNonHost.actionLabel, "Spin", "dock shows Spin button before Taya is picked");
+    eq(dockNoTayaNonHost.actionEnabled, false, "dock Spin button is disabled for non-Host (even with stale tayaUid)");
+    eq(dockNoTayaNonHost.status, "Waiting for Host to spin", "dock status says Waiting for Host to spin");
+    eq(getStampInfo(state).sub, "WAITING FOR HOST", "stamp sub says WAITING FOR HOST for non-Host");
+    var noTayaHtml = renderRouletteStage();
+    ok(!noTayaHtml.includes('id="spinDrumBtn"') && !noTayaHtml.includes('id="directPickGrid"'), "no spin/pick controls when uncrowned for non-Host");
+    ok(noTayaHtml.includes("Waiting for Host to spin."), "uncrowned non-Host subtitle says 'Waiting for Host to spin.'");
+    ok(noTayaHtml.includes('id="drumName">Not picked yet<'), "uncrowned non-Host drum shows 'Not picked yet'");
+    ok(!noTayaHtml.includes("Alex") && !noTayaHtml.includes('id="drumAvatar"'), "uncrowned non-Host drum must not show first payer name or avatar");
+
+    authUser = {{ id: "u_guest", is_anonymous: true }};
+    state = makeLiveRoulette({{ tayaId: null, tayaUid: null, myParticipantId: "p3", activeViewerId: "p3" }});
+    var dockNoTayaGuest = getDockConfig(state);
+    eq(dockNoTayaGuest.actionLabel, "Spin");
+    eq(dockNoTayaGuest.actionEnabled, false, "dock Spin button is disabled for regular member");
+    eq(dockNoTayaGuest.status, "Waiting for Host to spin");
+    var noTayaGuestHtml = renderRouletteStage();
+    eq(noTayaGuestHtml, noTayaHtml, "uncrowned non-Host Roulette HTML matches across members");
+    ok(noTayaGuestHtml.includes('id="drumName">Not picked yet<') && !noTayaGuestHtml.includes("Alex"));
+
+    // 4. Locked-while-settling state: non-Host Taya sees locked message without Unlock Reroll prompt/button
+    authUser = {{ id: "u_taya", is_anonymous: true }};
+    state = makeLiveRoulette({{
+      items: [{{ id: "i1", name: "Ramen", qty: 1, price: 300, splitMode: "qty", claims: [{{ participantId: "p3", slots: 1 }}] }}]
+    }});
+    var lockedTayaHtml = renderRouletteStage();
+    ok(!lockedTayaHtml.includes('id="toggleTayaRerollLockBtn"'), "non-Host Taya has no Unlock Reroll button");
+    ok(!lockedTayaHtml.includes("Tap Unlock Reroll"), "non-Host Taya is not told to tap Unlock Reroll");
+    ok(!lockedTayaHtml.includes('id="spinDrumBtn"') && !lockedTayaHtml.includes('id="directPickGrid"'));
+    testToasts = [];
+    requestRouletteSpin();
+    eq(testToasts[testToasts.length - 1].msg, "Only the Host can spin Roulette in Live mode.", "Host-only check runs before lock message");
+
+    // 5. Non-Host Taya KEEPS other Taya permissions: Encode Receipt & Settle payment approvals/wallets/lock
+    authUser = {{ id: "u_taya", is_anonymous: true }};
+    state = makeLiveRoulette({{
+      currentStep: "taya-entry",
+      roomStep: "taya-entry",
+      items: [{{ id: "i1", name: "Ramen", qty: 2, price: 600, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}, {{ participantId: "p3", slots: 1 }}] }}],
+      payments: [{{ id: "pay1", fromParticipantId: "p3", amount: 300, method: "GCash", referenceNo: "REF1", status: "pending" }}]
+    }});
+    var encodeHtml = renderTayaEntryStage();
+    ok(encodeHtml.includes('id="itemForm"'), "non-Host Taya can still encode items");
+    ok(!encodeHtml.includes("Only Taya can edit items and charges."), "non-Host Taya is not locked out of Encode");
+
+    state.currentStep = "claiming-settle";
+    state.roomStep = "claiming-settle";
+    var settleCalc = calculateShares(state);
+    var settleHtml = renderClaimSettleStage(settleCalc);
+    ok(settleHtml.includes('data-action="confirm-payment"'), "non-Host Taya can still approve payments");
+    ok(settleHtml.includes('data-action="decline-payment"'), "non-Host Taya can still decline payments");
+    ok(settleHtml.includes('id="backToEncodeBtn"'), "non-Host Taya can still edit bill");
+    ok(settleHtml.includes('id="toggleLockClaimsBtn"'), "non-Host Taya can still lock/unlock claims");
+    ok(settleHtml.includes('id="openAddWalletBtn"'), "non-Host Taya can still manage payment wallets");
+    ok(!settleHtml.includes('id="openSquadModalBtn"'), "Edit Squad stays Host-only");
+
+    // 6. Live Room Host retains full Roulette controls (even after handing Taya to Sam!)
+    authUser = {{ id: "u_host", is_anonymous: false }};
+    state = makeLiveRoulette({{ myParticipantId: "p1", activeViewerId: "p1", currentStep: "roulette", roomStep: "roulette" }});
+    eq(canManageRoulette(state), true, "Host can manage Roulette even when another member is Taya");
+    var hostCrownedHtml = renderRouletteStage();
+    ok(hostCrownedHtml.includes('id="spinDrumBtn"') && hostCrownedHtml.includes("Spin Again"), "Host sees Spin Again button");
+    ok(hostCrownedHtml.includes('id="directPickGrid"') && hostCrownedHtml.includes('data-action="direct-pick"'), "Host sees direct-pick controls");
+    ok(hostCrownedHtml.includes("Spin or tap who fronted the bill."));
+
+    testRouletteSpinCalls = [];
+    testReassignTayaCalls = [];
+    requestRouletteSpin();
+    eq(testRouletteSpinCalls.length, 1, "Host can spin Roulette");
+    requestDirectPickTaya("p3");
+    await flushMicrotasks();
+    eq(testReassignTayaCalls.length, 1, "Host can direct-pick Taya");
+    eq(testReassignTayaCalls[0].participantId, "p3");
+
+    state = makeLiveRoulette({{ myParticipantId: "p1", activeViewerId: "p1", tayaId: null, tayaUid: null, currentStep: "roulette", roomStep: "roulette" }});
+    var hostUncrownedHtml = renderRouletteStage();
+    ok(hostUncrownedHtml.includes('id="drumName">Alex<') && !hostUncrownedHtml.includes("Not picked yet"), "Host still sees first payer in drum before spin");
+    var dockHostUncrowned = getDockConfig(state);
+    eq(dockHostUncrowned.actionLabel, "Spin");
+    eq(dockHostUncrowned.actionEnabled, true, "Host has enabled dock Spin button");
+    eq(dockHostUncrowned.status, "3 eligible \u00B7 spin or direct pick");
+    eq(getStampInfo(state).sub, "SPIN OR DIRECT PICK");
+
+    // Reconnecting Host temporarily sees disabled dock Spin button and reconnecting subcopy
+    liveConnectionStatus = "reconnecting";
+    eq(getDockConfig(state).actionEnabled, false, "Host dock Spin disables while reconnecting");
+    ok(renderRouletteStage().includes("Reconnecting"), "Host sees reconnecting subcopy while disconnected");
+    liveConnectionStatus = "connected";
+
+    // 7. Offline pass-around mode stays unchanged: Spin, direct-pick, first payer in drum, enabled dock Spin
+    authUser = null;
+    state = makeSession({{
+      sessionMode: "local",
+      liveRoomId: null,
+      currentStep: "roulette",
+      tayaId: null,
+      activeViewerId: "p2",
+      participants: [{{ id: "p1", name: "Alex", isLibre: false }}, {{ id: "p2", name: "Sam", isLibre: false }}]
+    }});
+    eq(canManageRoulette(state), true, "Offline mode allows Roulette controls");
+    var offHtml = renderRouletteStage();
+    ok(offHtml.includes('id="spinDrumBtn"') && offHtml.includes("Spin the Drum"));
+    ok(offHtml.includes('id="directPickGrid"'));
+    ok(offHtml.includes('id="drumName">Alex<') && !offHtml.includes("Not picked yet"), "Pass-around mode keeps first payer in drum");
+    var offDock = getDockConfig(state);
+    eq(offDock.actionLabel, "Spin");
+    eq(offDock.actionEnabled, true);
+  }} finally {{
+    state = prevState;
+    authUser = prevAuth;
+    liveConnectionStatus = prevConn;
+    tayaRerollUnlocked = prevUnlock;
+    hostEmergencyEditMode = prevEmergency;
+    SessionStore.adapters.cloud.fetchRoom = prevFetchRoom;
+    globalThis.document = prevDoc;
+    liveRefreshInFlight = false;
+    liveRefreshQueued = false;
+    testToasts = [];
+    testRouletteSpinCalls = [];
+    testReassignTayaCalls = [];
+  }}
+}}]);
 var mockState = {{
   errors: {{}},
   removedStorage: [],
@@ -2432,33 +2718,224 @@ asyncTests.push(["F11 Fixed banner and payment editing notice appear via renderC
     eq(scrolledBy.length, 1, "nudges scroll when submit button overlaps fixed banner");
     ok(scrolledBy[0].y >= 37, "nudge clears banner + 8px margin (got " + scrolledBy[0].y + ")");
 
-    // 3. Separate Host typing in Lobby while room advances to Claim & Settle -> stays in Lobby with banner while typing, auto-advances on blur
-    state = normalize(makeSession({{
-      sessionMode: "cloud-room",
-      liveRoomId: "r_focus_1",
-      hostUid: "u_host",
-      tayaUid: "u_taya",
-      currentStep: "lobby",
-      roomStep: "claiming-settle",
-      items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}]
-    }}));
-    liveRenderDeferred = false;
-    deferredBlurTarget = null;
-    blurListeners = [];
-    pendingAutoAdvanceStep = "claiming-settle";
-    deferLiveRenderUntilBlur(mockRefInput, true);
-    renderLiveStepBanner();
-    eq(state.currentStep, "lobby", "stays on Lobby while typing");
-    eq(textEl.textContent, "Bill is ready to claim & settle");
-    eq(btnEl.textContent, "Go to Settle");
+    // 3. Member typing in Lobby when room advances lobby -> roulette (empty tayaId):
+    //    keeps typed text while focused, shows banner, and auto-moves to Roulette after blur
+    var prevFetchRoom = SessionStore.adapters.cloud.fetchRoom;
+    var prevLastRoomStep = lastSyncedRoomStep;
+    var prevAuth = authUser;
+    try {{
+      authUser = {{ id: "u_guest", is_anonymous: true }};
+      state = normalize(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_focus_1",
+        hostUid: "u_host",
+        tayaUid: null,
+        tayaId: null,
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "lobby",
+        roomStep: "lobby",
+        items: []
+      }}));
+      lastSyncedRoomStep = "lobby";
+      liveRenderDeferred = false;
+      deferredBlurTarget = null;
+      pendingAutoAdvanceStep = null;
+      blurListeners = [];
+      renderCalls = [];
+      mockRefInput.value = "Draft text kept";
+      globalThis.document.activeElement = mockRefInput;
 
-    // Blur -> flushes pending auto-advance to Claim & Settle
-    globalThis.document.activeElement = {{ tagName: "BODY" }};
-    blurListeners.splice(0).forEach(function(fn) {{ fn({{ relatedTarget: null }}); }});
-    await new Promise(function(resolve) {{ setTimeout(resolve, 25); }});
-    eq(state.currentStep, "claiming-settle", "auto-advances to Claim & Settle after blur");
-    eq(pendingAutoAdvanceStep, null);
-    eq(renderCalls.length, 1);
+      SessionStore.adapters.cloud.fetchRoom = function() {{
+        return Promise.resolve(makeSession({{
+          sessionMode: "cloud-room",
+          liveRoomId: "r_focus_1",
+          hostUid: "u_host",
+          tayaUid: null,
+          tayaId: null,
+          myParticipantId: "p2",
+          activeViewerId: "p2",
+          currentStep: "roulette",
+          roomStep: "roulette",
+          items: []
+        }}));
+      }};
+
+      await refreshLiveRoomSilently();
+      eq(state.currentStep, "lobby", "stays on Lobby while input is focused");
+      eq(mockRefInput.value, "Draft text kept", "typed text preserved while Roulette waits for blur");
+      eq(pendingAutoAdvanceStep, "roulette", "queued auto-advance to Roulette");
+      eq(renderCalls.length, 0, "body render deferred until blur");
+      renderLiveStepBanner();
+      eq(textEl.textContent, "Taya Roulette is open");
+      eq(btnEl.textContent, "Go to Roulette");
+
+      // Blur -> flushes pending auto-advance to Roulette
+      globalThis.document.activeElement = {{ tagName: "BODY" }};
+      blurListeners.splice(0).forEach(function(fn) {{ fn({{ relatedTarget: null }}); }});
+      await new Promise(function(resolve) {{ setTimeout(resolve, 25); }});
+      eq(state.currentStep, "roulette", "auto-moves to Roulette after blur when tayaId is still empty");
+      eq(pendingAutoAdvanceStep, null);
+      eq(renderCalls.length, 1);
+
+      // 4. If a Taya is picked BEFORE blur while member is typing, blur must NOT auto-move to Roulette (show banner instead)
+      state = normalize(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_focus_1",
+        hostUid: "u_host",
+        tayaUid: null,
+        tayaId: null,
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "lobby",
+        roomStep: "lobby",
+        items: []
+      }}));
+      lastSyncedRoomStep = "lobby";
+      liveRenderDeferred = false;
+      deferredBlurTarget = null;
+      pendingAutoAdvanceStep = null;
+      blurListeners = [];
+      renderCalls = [];
+      globalThis.document.activeElement = mockRefInput;
+
+      await refreshLiveRoomSilently();
+      eq(pendingAutoAdvanceStep, "roulette");
+      // Second refresh arrives with tayaId now set before user blurs
+      SessionStore.adapters.cloud.fetchRoom = function() {{
+        return Promise.resolve(makeSession({{
+          sessionMode: "cloud-room",
+          liveRoomId: "r_focus_1",
+          hostUid: "u_host",
+          tayaUid: "u_host",
+          tayaId: "p1",
+          myParticipantId: "p2",
+          activeViewerId: "p2",
+          currentStep: "roulette",
+          roomStep: "roulette",
+          items: []
+        }}));
+      }};
+      await refreshLiveRoomSilently();
+      eq(pendingAutoAdvanceStep, null, "picking a Taya cancels pending auto-move to Roulette");
+
+      globalThis.document.activeElement = {{ tagName: "BODY" }};
+      blurListeners.splice(0).forEach(function(fn) {{ fn({{ relatedTarget: null }}); }});
+      await new Promise(function(resolve) {{ setTimeout(resolve, 25); }});
+      eq(state.currentStep, "lobby", "stays on Lobby after blur once Taya exists");
+      renderLiveStepBanner();
+      eq(textEl.textContent, "Taya Roulette is open");
+      eq(btnEl.textContent, "Go to Roulette");
+
+      // 5. Room advancing to Claim & Settle NEVER auto-moves (even when idle); member moves only on banner tap
+      state = normalize(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_focus_1",
+        hostUid: "u_host",
+        tayaUid: "u_host",
+        tayaId: "p1",
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "taya-entry",
+        roomStep: "taya-entry",
+        items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}]
+      }}));
+      lastSyncedRoomStep = "taya-entry";
+      globalThis.document.activeElement = {{ tagName: "BODY" }};
+      SessionStore.adapters.cloud.fetchRoom = function() {{
+        return Promise.resolve(makeSession({{
+          sessionMode: "cloud-room",
+          liveRoomId: "r_focus_1",
+          hostUid: "u_host",
+          tayaUid: "u_host",
+          tayaId: "p1",
+          myParticipantId: "p2",
+          activeViewerId: "p2",
+          currentStep: "claiming-settle",
+          roomStep: "claiming-settle",
+          items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}]
+        }}));
+      }};
+      await refreshLiveRoomSilently();
+      eq(state.currentStep, "taya-entry", "member is NOT auto-moved to Claim & Settle");
+      eq(state.roomStep, "claiming-settle");
+      eq(pendingAutoAdvanceStep, null);
+      renderLiveStepBanner();
+      eq(textEl.textContent, "Bill is ready to claim & settle");
+      eq(btnEl.textContent, "Go to Settle");
+      goToStage("claiming-settle", {{ syncRoomStep: false }});
+      eq(state.currentStep, "claiming-settle", "member moves to Claim & Settle only when tapping Go to Settle");
+
+      // 6. Idle member in Lobby auto-moves to Roulette immediately when tayaId is empty,
+      //    and stays in Lobby with banner when tayaId already exists
+      state = normalize(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_focus_1",
+        hostUid: "u_host",
+        tayaUid: null,
+        tayaId: null,
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "lobby",
+        roomStep: "lobby",
+        items: []
+      }}));
+      lastSyncedRoomStep = "lobby";
+      globalThis.document.activeElement = {{ tagName: "BODY" }};
+      SessionStore.adapters.cloud.fetchRoom = function() {{
+        return Promise.resolve(makeSession({{
+          sessionMode: "cloud-room",
+          liveRoomId: "r_focus_1",
+          hostUid: "u_host",
+          tayaUid: null,
+          tayaId: null,
+          myParticipantId: "p2",
+          activeViewerId: "p2",
+          currentStep: "roulette",
+          roomStep: "roulette",
+          items: []
+        }}));
+      }};
+      await refreshLiveRoomSilently();
+      eq(state.currentStep, "roulette", "idle member auto-moves to Roulette when tayaId is empty");
+
+      state = normalize(makeSession({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_focus_1",
+        hostUid: "u_host",
+        tayaUid: "u_host",
+        tayaId: "p1",
+        myParticipantId: "p2",
+        activeViewerId: "p2",
+        currentStep: "lobby",
+        roomStep: "lobby",
+        items: []
+      }}));
+      lastSyncedRoomStep = "lobby";
+      SessionStore.adapters.cloud.fetchRoom = function() {{
+        return Promise.resolve(makeSession({{
+          sessionMode: "cloud-room",
+          liveRoomId: "r_focus_1",
+          hostUid: "u_host",
+          tayaUid: "u_host",
+          tayaId: "p1",
+          myParticipantId: "p2",
+          activeViewerId: "p2",
+          currentStep: "roulette",
+          roomStep: "roulette",
+          items: []
+        }}));
+      }};
+      await refreshLiveRoomSilently();
+      eq(state.currentStep, "lobby", "idle member stays on Lobby once Taya exists");
+      renderLiveStepBanner();
+      eq(textEl.textContent, "Taya Roulette is open");
+      eq(btnEl.textContent, "Go to Roulette");
+    }} finally {{
+      SessionStore.adapters.cloud.fetchRoom = prevFetchRoom;
+      lastSyncedRoomStep = prevLastRoomStep;
+      authUser = prevAuth;
+    }}
   }} finally {{
     state = prevState;
     globalThis.document = prevDoc;

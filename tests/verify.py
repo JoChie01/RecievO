@@ -204,6 +204,8 @@ def check_static_and_security() -> int:
     expect("LIVE_ZERO_SHARE_CONFIRM_KEY" not in app and "liveZeroShareConfirmCache" not in app, "app.js must store Live Room zero-share confirmation in Supabase, not sessionStorage")
     expect("setZeroShareConfirmedSig" in supa and "isMissingZeroShareColumnError" in supa, "supabase-client.js missing setZeroShareConfirmedSig or pre-migration column fallback")
     expect(".zero-share-confirm-card" in css and ".zero-share-confirm-btn" in css, "styles.css missing .zero-share-confirm-card styles")
+    expect("scroll-margin-top:" in css and ".zero-share-confirm-card," in css, "styles.css missing scroll-margin-top for Review Split / Settle anchors")
+    expect("unclaimed item${" not in app and 'sub: "UNCLAIMED ITEMS"' not in app, "app.js must count unclaimed servings, not unclaimed items")
     expect("Rounded up \\u20B10.01" not in app, "app.js must not hardcode Rounded up ₱0.01")
     expect("host_add_participant" in schema and "host_rename_participant" in schema and "host_remove_unclaimed_participant" in schema, "schema.sql missing late-participant Host RPCs")
     expect("getParticipantRemovalGuard" in app and "canManageSquad" in app and "openSquadDialog" in app and "openSquadModalBtn" in app, "app.js missing Manage Squad modal & removal guards")
@@ -395,6 +397,19 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
     settled_check_block = app_src[app_src.index("function isSessionSettled(") : app_src.index("function renderRoleBar(")]
     squad_guard_block = app_src[app_src.index("function isLiveMode(") : app_src.index("function isActualTaya(")]
+    settle_helpers_block = (
+        app_src[app_src.index("function getParticipant(") : app_src.index("function isLiveMode(")]
+        + "\n"
+        + app_src[app_src.index("function isActualTaya(") : app_src.index("function detectInAppWebView(")]
+        + "\n"
+        + app_src[app_src.index("function getStatusBadgeMeta(") : app_src.index("function openCopyFallbackDialog(")]
+        + "\n"
+        + app_src[app_src.index("function renderPendingTayaHandoffBannerHtml(") : app_src.index("function renderEditSquadButtonHtml(")]
+    )
+    settle_render_block = app_src[app_src.index("function renderGuestUpgradeStripHtml(") : app_src.index("function bindLobbyEvents(")]
+    stamp_dock_block = app_src[app_src.index("function getStampInfo(") : app_src.index("/* --------------------------------------------------------------------------\n   9. Rendering")]
+    scroll_anchor_block = app_src[app_src.index("function findClaimSettleAnchorElement(") : app_src.index("function render(options = {}) {")]
+    defer_render_block = app_src[app_src.index("function handlePayMethodSelectChange(") : app_src.index("async function refreshLiveRoomSilently(")]
     guide_dialog_block = app_src[app_src.index("const GUIDE_STEP_COUNT =") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
     squad_btn_block = app_src[app_src.index("function renderEditSquadButtonHtml(") : app_src.index("function renderTayaEntryStage(")]
     archive_block = app_src[app_src.index("function cleanupLegacyRecentKey()") : app_src.index("  load(options = {}) {")] + "};"
@@ -505,8 +520,37 @@ var SessionStore = {{
 {squad_guard_block}
 {guide_dialog_block}
 var state = null;
-function isLiveWriteBlocked() {{ return false; }}
+var liveConnectionStatus = "connected";
+var pendingConfirms = new Set();
+var isWalletFormOpen = false;
+var savedWalletsCache = [];
+var editingWalletId = null;
+var walletDraft = {{ label: "", accountDetails: "", feeTag: "", qrDataUrl: "", qrStoragePath: null }};
+var walletFormError = "";
+var isCompressingQr = false;
+var saveWalletToProfile = false;
+var payDraftViewerId = null;
+var payAmountDraft = "";
+var payAmountManuallyEdited = false;
+var payMethodDraft = "GCash";
+var payRefDraft = "";
+var payFormError = "";
+var isSummaryCopiedStamp = false;
+var isSpinning = false;
+var liveRenderDeferred = false;
+var liveDeferredPopStamp = false;
+var deferredBlurTarget = null;
+var testRenderSpy = null;
+function render(opts) {{ if (typeof testRenderSpy === "function") testRenderSpy(opts); }}
+function getDefaultPayMethodForWallet() {{ return "GCash"; }}
+function canUseNativeShare() {{ return false; }}
+function prefersReducedMotion() {{ return true; }}
+{settle_helpers_block}
 {squad_btn_block}
+{stamp_dock_block}
+{settle_render_block}
+{scroll_anchor_block}
+{defer_render_block}
 {onboard_keys_block}
 {archive_block}
 {reset_block}
@@ -1225,6 +1269,268 @@ test("U22 Zero-share confirmation blocks premature settled state, resets on clai
   ok(bigSig3.length < 100 && bigSig3 !== bigSig2 && bigSig3 !== bigSig1, "single claim removal changes signature");
 }});
 
+test("U23 Settle layout puts Claiming as + items above wallets while unclaimed (offline & Live, Taya & guest) and preserves Fix #1", () => {{
+  var prevState = state;
+  var prevAuth = authUser;
+  var prevLiveStatus = liveConnectionStatus;
+  try {{
+    var baseUnclaimed = {{
+      currentStep: "claiming-settle",
+      tayaId: "p1",
+      activeViewerId: "p1",
+      participants: [
+        {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+        {{ id: "p2", name: "Ben", isLibre: false, userId: "u_guest" }},
+        {{ id: "p3", name: "Cara", isLibre: false, userId: null }}
+      ],
+      items: [
+        {{ id: "i1", name: "Crispy Pata", qty: 1, price: 600, splitMode: "shared", claims: [] }},
+        {{ id: "i2", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}
+      ],
+      tayaWallets: [
+        {{ id: "w1", label: "GCash", accountDetails: "Alex · 0917-000-0001", feeTag: "0 FEE", qrDataUrl: "" }}
+      ],
+      selectedWalletId: "w1"
+    }};
+
+    // 1. Offline Taya (unclaimed) -> Claiming as + items before summary & payment channels + servings wording
+    authUser = null;
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{ sessionMode: "pass-around", activeViewerId: "p1" }})));
+    var cOffTaya = calculateShares(state);
+    eq(shouldPrioritizeClaiming(cOffTaya), true);
+    eq(cOffTaya.totalUnclaimedSlots, 3);
+    eq(getDockConfig(state, cOffTaya).status, "3 unclaimed servings", "dock counts unclaimed servings, not items");
+    eq(getStampInfo(state, cOffTaya).sub, "UNCLAIMED SERVINGS", "stamp counts unclaimed servings, not items");
+    var htmlOffTaya = renderClaimSettleStage(cOffTaya);
+    ok(htmlOffTaya.indexOf("3 servings left") > -1, "meta row counts unclaimed servings");
+    ok(htmlOffTaya.indexOf('id="inlineViewerSelect"') > -1, "Offline Taya has Claiming as picker");
+    ok(htmlOffTaya.indexOf('id="inlineViewerSelect"') < htmlOffTaya.indexOf('id="claimItemsList"'), "Offline Taya picker precedes item list");
+    ok(htmlOffTaya.indexOf('id="claimItemsList"') < htmlOffTaya.indexOf('class="summary-card"'), "Offline Taya items precede summary card");
+    ok(htmlOffTaya.indexOf('id="claimItemsList"') < htmlOffTaya.indexOf('id="walletsSection"'), "Offline Taya items precede payment channels");
+
+    // Singular serving wording when exactly 1 slot left
+    var oneLeft = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [{{ participantId: "p1", slots: 1 }}] }}]
+    }})));
+    var cOneLeft = calculateShares(oneLeft);
+    eq(cOneLeft.totalUnclaimedSlots, 1);
+    eq(getDockConfig(oneLeft, cOneLeft).status, "1 unclaimed serving");
+    eq(getStampInfo(oneLeft, cOneLeft).sub, "UNCLAIMED SERVING");
+
+    // 2. Offline Guest (unclaimed) -> Claiming as + items before summary & payment channels
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{ sessionMode: "pass-around", activeViewerId: "p2" }})));
+    var cOffGuest = calculateShares(state);
+    eq(shouldPrioritizeClaiming(cOffGuest), true);
+    var htmlOffGuest = renderClaimSettleStage(cOffGuest);
+    ok(htmlOffGuest.indexOf('id="inlineViewerSelect"') > -1, "Offline Guest has Claiming as picker");
+    ok(htmlOffGuest.indexOf('id="inlineViewerSelect"') < htmlOffGuest.indexOf('id="claimItemsList"'), "Offline Guest picker precedes item list");
+    ok(htmlOffGuest.indexOf('id="claimItemsList"') < htmlOffGuest.indexOf('class="summary-card"'), "Offline Guest items precede summary card");
+    ok(htmlOffGuest.indexOf('id="claimItemsList"') < htmlOffGuest.indexOf('id="walletsSection"'), "Offline Guest items precede payment channels");
+
+    // 3. Live Room Taya (unclaimed) -> lock guard + items before summary & payment channels
+    liveConnectionStatus = "connected";
+    authUser = {{ id: "u_host", is_anonymous: false, email: "alex@example.com" }};
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_live_2",
+      hostUid: "u_host",
+      tayaUid: "u_host",
+      myParticipantId: "p1",
+      activeViewerId: "p1"
+    }})));
+    var cLiveTaya = calculateShares(state);
+    eq(shouldPrioritizeClaiming(cLiveTaya), true);
+    var htmlLiveTaya = renderClaimSettleStage(cLiveTaya);
+    eq(htmlLiveTaya.indexOf('id="inlineViewerSelect"'), -1, "Live Room omits offline viewer switcher");
+    ok(htmlLiveTaya.indexOf('class="live-guard-bar') < htmlLiveTaya.indexOf('id="claimItemsList"'), "Live Taya lock bar precedes items");
+    ok(htmlLiveTaya.indexOf('id="claimItemsList"') < htmlLiveTaya.indexOf('class="summary-card"'), "Live Taya items precede summary card");
+    ok(htmlLiveTaya.indexOf('id="claimItemsList"') < htmlLiveTaya.indexOf('id="walletsSection"'), "Live Taya items precede payment channels");
+
+    // 4. Live Room Guest (anonymous, unclaimed) -> items before summary card (+ guest upgrade strip) & payment channels
+    authUser = {{ id: "u_guest", is_anonymous: true }};
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_live_2",
+      hostUid: "u_host",
+      tayaUid: "u_host",
+      myParticipantId: "p2",
+      activeViewerId: "p2"
+    }})));
+    var cLiveGuest = calculateShares(state);
+    eq(shouldPrioritizeClaiming(cLiveGuest), true);
+    var htmlLiveGuest = renderClaimSettleStage(cLiveGuest);
+    ok(htmlLiveGuest.indexOf('id="claimItemsList"') < htmlLiveGuest.indexOf('class="summary-card"'), "Live Guest items precede summary card");
+    ok(htmlLiveGuest.indexOf('id="claimItemsList"') < htmlLiveGuest.indexOf('guest-upgrade-strip'), "Live Guest items precede guest upgrade strip");
+    ok(htmlLiveGuest.indexOf('id="claimItemsList"') < htmlLiveGuest.indexOf('id="walletsSection"'), "Live Guest items precede payment channels");
+
+    // 5. All items claimed with zero-share non-Taya friends (Fix #1) -> summary + zeroShareConfirmCard + wallets come BEFORE items
+    authUser = null;
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      sessionMode: "pass-around",
+      activeViewerId: "p1",
+      items: [{{ id: "i1", name: "Crispy Pata", qty: 1, price: 600, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}] }}]
+    }})));
+    var cFix1 = calculateShares(state);
+    eq(cFix1.totalUnclaimedSlots, 0);
+    eq(cFix1.needsZeroShareConfirm, true);
+    eq(shouldPrioritizeClaiming(cFix1), false);
+    var htmlFix1 = renderClaimSettleStage(cFix1);
+    ok(htmlFix1.indexOf('id="zeroShareConfirmCard"') > -1, "Fix #1 confirmation card renders");
+    ok(htmlFix1.indexOf('class="summary-card"') < htmlFix1.indexOf('id="zeroShareConfirmCard"'), "Summary card precedes Fix #1 card");
+    ok(htmlFix1.indexOf('id="zeroShareConfirmCard"') < htmlFix1.indexOf('id="walletsSection"'), "Fix #1 card precedes payment channels");
+    ok(htmlFix1.indexOf('id="walletsSection"') < htmlFix1.indexOf('id="claimItemsList"'), "Payment channels precede item list once all items claimed");
+    // Dock "Review Split" action scrolls to #zeroShareConfirmCard
+    var dockFix1 = getDockConfig(state, cFix1);
+    eq(dockFix1.actionLabel, "Review Split");
+    var scrolledTarget = null;
+    var prevDocFix1 = globalThis.document;
+    globalThis.document = {{
+      getElementById: function(id) {{
+        if (id === "zeroShareConfirmCard") {{
+          return {{ scrollIntoView: function(opts) {{ scrolledTarget = {{ id: id, opts: opts }}; }} }};
+        }}
+        return null;
+      }}
+    }};
+    try {{
+      dockFix1.onAction();
+    }} finally {{
+      globalThis.document = prevDocFix1;
+    }}
+    ok(scrolledTarget && scrolledTarget.id === "zeroShareConfirmCard" && scrolledTarget.opts.block === "start", "Review Split scrolls to #zeroShareConfirmCard");
+
+    // 6. All items claimed & unpaid -> payment channels precede item list
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      sessionMode: "pass-around",
+      activeViewerId: "p2",
+      items: [{{ id: "i1", name: "Crispy Pata", qty: 1, price: 600, splitMode: "shared", claims: [{{ participantId: "p1", slots: 1 }}, {{ participantId: "p2", slots: 1 }}] }}]
+    }})));
+    var cSettling = calculateShares(state);
+    eq(shouldPrioritizeClaiming(cSettling), false);
+    var htmlSettling = renderClaimSettleStage(cSettling);
+    ok(htmlSettling.indexOf('class="summary-card"') < htmlSettling.indexOf('id="walletsSection"'));
+    ok(htmlSettling.indexOf('id="walletsSection"') < htmlSettling.indexOf('id="claimItemsList"'));
+
+    // 7. 100% promo-covered ₱0 bill (unclaimed slots allowed) -> settled card stays at top, does not force claiming
+    state = normalize(makeSession(Object.assign({{}}, baseUnclaimed, {{
+      sessionMode: "pass-around",
+      activeViewerId: "p1",
+      discountType: "percent",
+      discountValue: 100
+    }})));
+    var cPromo = calculateShares(state);
+    eq(cPromo.coveredByPromo, true);
+    eq(shouldPrioritizeClaiming(cPromo), false);
+    var htmlPromo = renderClaimSettleStage(cPromo);
+    ok(htmlPromo.indexOf('receipt-ready-card') < htmlPromo.indexOf('id="claimItemsList"'), "Promo-covered settled card stays above items");
+  }} finally {{
+    state = prevState;
+    authUser = prevAuth;
+    liveConnectionStatus = prevLiveStatus;
+  }}
+}});
+
+test("U24 Claim & Settle scroll anchor prevents screen jump on remote Live Room layout flip when scrolled partway", () => {{
+  var prevState = state;
+  var prevDoc = globalThis.document;
+  var prevScrollY = window.scrollY;
+  var prevScrollBy = window.scrollBy;
+  try {{
+    state = normalize(makeSession({{
+      currentStep: "claiming-settle",
+      items: [{{ id: "i1", name: "Crispy Pata", qty: 1, price: 600, splitMode: "shared", claims: [] }}]
+    }}));
+    var scrolledBy = [];
+    window.scrollBy = function(x, y) {{
+      scrolledBy.push({{ x: x, y: y }});
+      window.scrollY += y;
+    }};
+
+    // 1. At top of page (scrollY <= 40), no scroll anchor is captured so top layout updates naturally
+    window.scrollY = 0;
+    globalThis.document = {{
+      activeElement: null,
+      querySelectorAll: function() {{ return []; }},
+      getElementById: function() {{ return null; }}
+    }};
+    eq(captureClaimSettleScrollAnchor(), null, "scrollY=0 stays unanchored");
+
+    // 2. Scrolled partway down to #walletsSection (rect.top = 120), then layout flips & moves #walletsSection up by 380px
+    window.scrollY = 760;
+    var walletsTop = 120;
+    var mockWallets = {{
+      contains: function() {{ return false; }},
+      getBoundingClientRect: function() {{ return {{ top: walletsTop, bottom: walletsTop + 195 }}; }}
+    }};
+    globalThis.document = {{
+      activeElement: null,
+      querySelectorAll: function() {{ return []; }},
+      getElementById: function(id) {{ return id === "walletsSection" ? mockWallets : null; }}
+    }};
+    var anchor = captureClaimSettleScrollAnchor();
+    ok(anchor && anchor.id === "walletsSection" && anchor.beforeTop === 120, "captures visible #walletsSection anchor");
+
+    // Simulate DOM flip moving #walletsSection up by 380px before restore
+    walletsTop = -260;
+    restoreClaimSettleScrollAnchor(anchor);
+    eq(scrolledBy.length, 1);
+    eq(scrolledBy[0].y, -380, "adjusts scrollY by exact delta to keep #walletsSection visually stationary");
+    eq(window.scrollY, 380);
+
+    // 3. Regression (browser-found +44px jump): Iced Tea (i1) straddles the top bar while Crispy Pata (i2)
+    //    is what the user is reading. Remote claim grows i1 by 44px. Anchor MUST be i2, not i1.
+    scrolledBy = [];
+    window.scrollY = 294;
+    var i1Rect = {{ top: 40, bottom: 150 }};
+    var i2Rect = {{ top: 160, bottom: 270 }};
+    var mkLi = function(id, r) {{
+      return {{ getAttribute: function() {{ return id; }}, getBoundingClientRect: function() {{ return {{ top: r.top, bottom: r.bottom }}; }} }};
+    }};
+    var liI1 = mkLi("i1", i1Rect);
+    var liI2 = mkLi("i2", i2Rect);
+    globalThis.document = {{
+      activeElement: null,
+      querySelectorAll: function() {{ return [liI1, liI2]; }},
+      getElementById: function(id) {{
+        if (id === "roleBar") return {{ getBoundingClientRect: function() {{ return {{ top: 12, bottom: 60 }}; }} }};
+        return null;
+      }}
+    }};
+    var itemAnchor = captureClaimSettleScrollAnchor();
+    ok(itemAnchor && itemAnchor.itemId === "i2", "anchors the item the user is reading (i2), not the straddling i1 (got " + JSON.stringify(itemAnchor) + ")");
+    // i1 grows by 44px after remote claim -> i2 is pushed down 44px; restore must pull it back
+    i1Rect.bottom += 44;
+    i2Rect.top += 44;
+    i2Rect.bottom += 44;
+    restoreClaimSettleScrollAnchor(itemAnchor);
+    eq(scrolledBy.length, 1);
+    eq(scrolledBy[0].y, 44, "compensates the 44px growth so i2 stays visually still");
+
+    // 4. Regression (browser-found +6px jump): #personalShareCard straddles the top bar, #walletsSection at 120px.
+    scrolledBy = [];
+    window.scrollY = 793;
+    var cardRect = {{ top: -90, bottom: 110 }};
+    var walRect = {{ top: 120, bottom: 315 }};
+    globalThis.document = {{
+      activeElement: null,
+      querySelectorAll: function() {{ return []; }},
+      getElementById: function(id) {{
+        if (id === "roleBar") return {{ getBoundingClientRect: function() {{ return {{ top: 12, bottom: 60 }}; }} }};
+        if (id === "personalShareCard") return {{ contains: function() {{ return false; }}, getBoundingClientRect: function() {{ return {{ top: cardRect.top, bottom: cardRect.bottom }}; }} }};
+        if (id === "walletsSection") return {{ contains: function() {{ return false; }}, getBoundingClientRect: function() {{ return {{ top: walRect.top, bottom: walRect.bottom }}; }} }};
+        return null;
+      }}
+    }};
+    var walAnchor = captureClaimSettleScrollAnchor();
+    ok(walAnchor && walAnchor.id === "walletsSection", "anchors #walletsSection, not the straddling #personalShareCard (got " + JSON.stringify(walAnchor) + ")");
+  }} finally {{
+    state = prevState;
+    globalThis.document = prevDoc;
+    window.scrollY = prevScrollY;
+    window.scrollBy = prevScrollBy;
+  }}
+}});
+
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
 test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
   var s = createBlankSession();
@@ -1771,6 +2077,69 @@ asyncTests.push(["F09 Two-device Live Room zero-share confirmation persists on r
     mockState.activeUid = "u1";
     mockState.missingZeroShareColumn = false;
     mockState.liveDb = null;
+  }}
+}}]);
+
+asyncTests.push(["F10 Picking a payment Method saves choice, blurs SELECT, and flushes deferred Live Room render", async () => {{
+  var prevDoc = globalThis.document;
+  var prevDraft = payMethodDraft;
+  var prevSpy = testRenderSpy;
+  try {{
+    var renderCalls = [];
+    testRenderSpy = function(opts) {{ renderCalls.push(opts); }};
+    liveRenderDeferred = false;
+    liveDeferredPopStamp = false;
+    deferredBlurTarget = null;
+
+    var blurListeners = [];
+    var mockSelect = {{
+      tagName: "SELECT",
+      value: "GCash",
+      blurred: 0,
+      addEventListener: function(type, fn) {{ if (type === "blur") blurListeners.push(fn); }},
+      blur: function() {{
+        this.blurred += 1;
+        if (globalThis.document.activeElement === this) {{
+          globalThis.document.activeElement = {{ tagName: "BODY" }};
+        }}
+        var list = blurListeners.splice(0, blurListeners.length);
+        list.forEach(function(fn) {{ fn({{ relatedTarget: null }}); }});
+      }}
+    }};
+    globalThis.document = {{ activeElement: mockSelect }};
+
+    // 1. Remote claim arrives while Method dropdown is open/focused -> render defers cleanly
+    eq(isFormInputElement(globalThis.document.activeElement), true);
+    deferLiveRenderUntilBlur(mockSelect, true);
+    eq(liveRenderDeferred, true);
+    eq(renderCalls.length, 0);
+
+    // 2. User picks "Maya" -> saves draft, blurs SELECT, and pending Live Room render flushes
+    mockSelect.value = "Maya";
+    handlePayMethodSelectChange(mockSelect);
+    eq(payMethodDraft, "Maya", "saves selected payment method");
+    eq(mockSelect.blurred, 1, "blurs SELECT after picking method");
+    eq(isFormInputElement(globalThis.document.activeElement), false, "focus no longer stuck on SELECT");
+
+    await new Promise(function(resolve) {{ setTimeout(resolve, 25); }});
+    eq(liveRenderDeferred, false, "deferred render flushed after blur");
+    eq(renderCalls.length, 1, "pending Live Room update rendered once");
+    eq(renderCalls[0].preserveScrollAnchor, true, "preserves scroll anchor on flush");
+    eq(payMethodDraft, "Maya", "chosen payment method preserved after render");
+
+    // 3. Picking "Cash" first blurs SELECT immediately so a subsequent remote claim is NOT blocked
+    globalThis.document.activeElement = mockSelect;
+    mockSelect.value = "Cash";
+    handlePayMethodSelectChange(mockSelect);
+    eq(payMethodDraft, "Cash");
+    eq(isFormInputElement(globalThis.document.activeElement), false, "subsequent Live Room updates will not be delayed");
+  }} finally {{
+    globalThis.document = prevDoc;
+    payMethodDraft = prevDraft;
+    testRenderSpy = prevSpy;
+    liveRenderDeferred = false;
+    liveDeferredPopStamp = false;
+    deferredBlurTarget = null;
   }}
 }}]);
 

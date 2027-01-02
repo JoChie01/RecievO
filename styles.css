@@ -2765,6 +2765,83 @@ button:disabled {
   gap: 10px;
 }
 
+/* Claiming-First Vertical Rhythm While Items Remain Unclaimed (375x667 Fold Fit) */
+.receipt-paper.is-claiming-priority > .receipt-rule {
+  margin: 10px 0;
+}
+
+.receipt-paper.is-claiming-priority .stage-content {
+  gap: 10px;
+}
+
+.receipt-paper.is-claiming-priority .stage-header {
+  gap: 4px;
+}
+
+.receipt-paper.is-claiming-priority .stage-header-row {
+  gap: 6px;
+}
+
+.claim-section.is-claiming-priority {
+  gap: 8px;
+}
+
+.claim-section.is-claiming-priority .identity-strip {
+  padding: 6px 10px;
+}
+
+.claim-section.is-claiming-priority .identity-strip-select {
+  min-height: 36px;
+}
+
+.claim-section.is-claiming-priority .live-guard-bar {
+  padding: 6px 10px;
+}
+
+.claim-section.is-claiming-priority .bulk-claim-bar .btn-ghost {
+  min-height: 34px;
+  padding: 4px 9px;
+}
+
+.claim-section.is-claiming-priority .claim-item {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+@media (max-width: 420px) {
+  .receipt-paper.is-claiming-priority .stage-heading {
+    font-size: 1.18rem;
+  }
+
+  .receipt-paper.is-claiming-priority .stage-header-actions {
+    gap: 5px;
+  }
+
+  .receipt-paper.is-claiming-priority .squad-trigger-btn.squad-trigger-compact {
+    min-height: 38px;
+    padding: 0 8px;
+    font-size: 0.75rem;
+    gap: 4px;
+  }
+
+  .receipt-paper.is-claiming-priority .squad-trigger-btn.squad-trigger-compact .squad-trigger-pencil {
+    display: none;
+  }
+
+  .receipt-paper.is-claiming-priority .stage-back-btn {
+    min-height: 38px;
+    padding: 0 8px;
+    font-size: 0.75rem;
+  }
+}
+
+@media (max-height: 700px) {
+  .receipt-stage.is-claiming-priority .stamp-anchor {
+    min-height: 48px;
+    margin-bottom: 6px;
+  }
+}
+
 .claim-list {
   list-style: none;
   margin: 0;
@@ -3172,6 +3249,15 @@ button:disabled {
   border-radius: var(--radius-md);
   background: #eef8f2;
   border: 1px solid rgba(20, 108, 66, 0.28);
+}
+
+.zero-share-confirm-card,
+#claimSection,
+#claimItemsList,
+#pendingApprovalsSection,
+#repayForm,
+#walletsSection {
+  scroll-margin-top: calc(max(12px, env(safe-area-inset-top)) + 64px);
 }
 
 .zero-share-confirm-card {
@@ -4886,6 +4972,8 @@ button:disabled {
 }
 
 .identity-strip-select {
+  min-width: 0;
+  max-width: 100%;
   min-height: 38px;
   padding: 4px 10px;
   border: 1px solid var(--border-strong);

@@ -824,6 +824,96 @@ function canEnterStage(session, stage) {
   return false;
 }
 
+function clampStageToValid(session, stage) {
+  let target = STAGES.includes(stage) ? stage : "lobby";
+  while (target !== "lobby" && !canEnterStage(session, target)) {
+    const idx = STAGES.indexOf(target);
+    target = STAGES[Math.max(0, idx - 1)];
+  }
+  return target;
+}
+
+function resolveLiveRoomStepTransition({
+  previousLocalStep,
+  previousRoomStep,
+  freshSession,
+  rawRoomStep
+}) {
+  const effectiveRoomStep = clampStageToValid(freshSession, rawRoomStep);
+  const prevLocal = STAGES.includes(previousLocalStep) ? previousLocalStep : "lobby";
+  const prevRoom = STAGES.includes(previousRoomStep) ? previousRoomStep : prevLocal;
+  const prevLocalValid = canEnterStage(freshSession, prevLocal);
+
+  const prevRoomIdx = STAGES.indexOf(prevRoom);
+  const nextRoomIdx = STAGES.indexOf(effectiveRoomStep);
+  const advancedToSettle =
+    effectiveRoomStep === "claiming-settle" &&
+    prevRoom !== "claiming-settle" &&
+    prevRoomIdx !== -1 &&
+    nextRoomIdx > prevRoomIdx &&
+    canEnterStage(freshSession, "claiming-settle");
+
+  if (advancedToSettle) {
+    return {
+      nextLocalStep: "claiming-settle",
+      effectiveRoomStep,
+      autoMovedToSettle: prevLocal !== "claiming-settle",
+      forcedFallbackFrom: null,
+      fallbackReason: ""
+    };
+  }
+
+  if (prevLocalValid) {
+    return {
+      nextLocalStep: prevLocal,
+      effectiveRoomStep,
+      autoMovedToSettle: false,
+      forcedFallbackFrom: null,
+      fallbackReason: ""
+    };
+  }
+
+  const fallbackStep = clampStageToValid(freshSession, prevLocal);
+  let fallbackReason = "Moved to the current valid step.";
+  if (!Array.isArray(freshSession.participants) || freshSession.participants.length < 2) {
+    fallbackReason = "Returned to Lobby \u2014 need at least 2 friends.";
+  } else if (!freshSession.tayaId) {
+    fallbackReason = "Returned to Roulette \u2014 Taya needs to be picked again.";
+  } else if (prevLocal === "claiming-settle" && (!Array.isArray(freshSession.items) || freshSession.items.length === 0)) {
+    fallbackReason = "Returned to Encode \u2014 receipt items were cleared.";
+  }
+
+  return {
+    nextLocalStep: fallbackStep,
+    effectiveRoomStep,
+    autoMovedToSettle: false,
+    forcedFallbackFrom: prevLocal,
+    fallbackReason
+  };
+}
+
+function getLiveRoomStepBannerInfo(session = state) {
+  if (!session || !isLiveMode(session) || pendingJoinLookup) return null;
+  const targetStep = session.roomStep;
+  if (!targetStep || !STAGES.includes(targetStep)) return null;
+  if (targetStep === session.currentStep) return null;
+  if (!canEnterStage(session, targetStep)) return null;
+
+  if (targetStep === "lobby") {
+    return { text: "The squad list is being updated", actionLabel: "Go to Lobby", targetStep };
+  }
+  if (targetStep === "roulette") {
+    return { text: "Taya Roulette is open", actionLabel: "Go to Roulette", targetStep };
+  }
+  if (targetStep === "taya-entry") {
+    return { text: "The receipt is being edited", actionLabel: "Go to Encode", targetStep };
+  }
+  if (targetStep === "claiming-settle") {
+    return { text: "Bill is ready to claim & settle", actionLabel: "Go to Settle", targetStep };
+  }
+  return null;
+}
+
 const MAX_ITEM_PRICE = 1000000;
 const MAX_ITEM_QTY = 1000;
 
@@ -941,12 +1031,11 @@ function normalize(session) {
     session.selectedWalletId = session.tayaWallets[0]?.id ?? null;
   }
 
-  if (!STAGES.includes(session.currentStep)) {
-    session.currentStep = "lobby";
-  }
-  while (session.currentStep !== "lobby" && !canEnterStage(session, session.currentStep)) {
-    const idx = STAGES.indexOf(session.currentStep);
-    session.currentStep = STAGES[Math.max(0, idx - 1)];
+  session.currentStep = clampStageToValid(session, session.currentStep);
+  if (session.sessionMode === "cloud-room") {
+    session.roomStep = clampStageToValid(session, session.roomStep || session.currentStep);
+  } else {
+    session.roomStep = null;
   }
 
   if (session.zeroShareConfirmedSig && session.zeroShareConfirmedSig !== computeClaimsSignature(session)) {
@@ -1057,6 +1146,9 @@ let liveRenderDeferred = false;
 let liveDeferredPopStamp = false;
 let deferredBlurTarget = null;
 let lastSyncedRoomStep = null;
+let pendingAutoAdvanceStep = null;
+let localNavEpoch = 0;
+let pendingStepWrites = 0;
 let hostEmergencyEditMode = false;
 let pendingJoinLookup = null;
 let pendingJoinLoading = false;
@@ -1439,8 +1531,7 @@ function scheduleLiveRoomFieldsSync(patch, immediate = false) {
       clearTimeout(roomFieldSyncTimer);
       roomFieldSyncTimer = null;
     }
-    run();
-    return;
+    return run();
   }
   if (roomFieldSyncTimer) clearTimeout(roomFieldSyncTimer);
   roomFieldSyncTimer = setTimeout(() => {
@@ -3312,6 +3403,7 @@ function stripLiveMetadataForOffline(rawSession) {
   snapshot.tayaUid = null;
   snapshot.myParticipantId = null;
   snapshot.claimsLocked = false;
+  snapshot.roomStep = null;
   if (Array.isArray(snapshot.participants)) {
     snapshot.participants = snapshot.participants.map((p) => ({
       id: p.id,
@@ -3347,6 +3439,7 @@ function resetLiveRuntimeState() {
   liveDeferredPopStamp = false;
   deferredBlurTarget = null;
   lastSyncedRoomStep = null;
+  pendingAutoAdvanceStep = null;
 }
 
 function archiveCurrentSession(silent = false) {
@@ -4271,6 +4364,7 @@ function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass
   liveDeferredPopStamp = false;
   deferredBlurTarget = null;
   lastSyncedRoomStep = null;
+  pendingAutoAdvanceStep = null;
   closeDialogById("inviteDialog");
   closeDialogById("billsDialog");
   cancelRouletteSpin();
@@ -4324,10 +4418,15 @@ function deferLiveRenderUntilBlur(el, popStamp = false) {
     }
     const clickedSameForm = Boolean(
       nextTarget &&
-      typeof nextTarget.closest === "function" &&
-      typeof el.closest === "function" &&
-      el.closest("form") &&
-      nextTarget.closest("form") === el.closest("form")
+      (
+        nextTarget.id === "liveStepBannerBtn" ||
+        (
+          typeof nextTarget.closest === "function" &&
+          typeof el.closest === "function" &&
+          el.closest("form") &&
+          nextTarget.closest("form") === el.closest("form")
+        )
+      )
     );
     setTimeout(() => {
       if (!liveRenderDeferred) return;
@@ -4339,6 +4438,23 @@ function deferLiveRenderUntilBlur(el, popStamp = false) {
       const shouldPop = liveDeferredPopStamp;
       liveRenderDeferred = false;
       liveDeferredPopStamp = false;
+      if (
+        pendingAutoAdvanceStep === "claiming-settle" &&
+        state.roomStep === "claiming-settle" &&
+        state.currentStep !== "claiming-settle" &&
+        canEnterStage(state, "claiming-settle")
+      ) {
+        pendingAutoAdvanceStep = null;
+        cancelRouletteSpin();
+        state.currentStep = "claiming-settle";
+        showToast("Receipt is ready \u2014 tap what you ate!");
+        render({ popStamp: true });
+        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+          window.scrollTo({ top: 0, behavior: "auto" });
+        }
+        return;
+      }
+      pendingAutoAdvanceStep = null;
       render({ popStamp: shouldPop, preserveScrollAnchor: true });
     }, clickedSameForm ? 180 : 0);
   }, { once: true });
@@ -4352,26 +4468,69 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
   }
   const targetRoomId = state.liveRoomId;
   const previousLocalStep = state.currentStep;
+  const previousRoomStep = lastSyncedRoomStep || state.roomStep || previousLocalStep;
+  const navEpochAtStart = localNavEpoch;
   liveRefreshInFlight = true;
   try {
     const fresh = await SessionStore.adapters.cloud.fetchRoom(targetRoomId);
     if (!isLiveMode() || state.liveRoomId !== targetRoomId) return;
-    const serverStepChanged = fresh.currentStep !== lastSyncedRoomStep;
-    lastSyncedRoomStep = fresh.currentStep;
-    if (!serverStepChanged && previousLocalStep && canEnterStage(fresh, previousLocalStep)) {
-      fresh.currentStep = previousLocalStep;
+    if (pendingStepWrites > 0) return;
+    if (navEpochAtStart !== localNavEpoch) {
+      liveRefreshQueued = true;
+      return;
     }
-    state = normalize(fresh);
+    const nav = resolveLiveRoomStepTransition({
+      previousLocalStep,
+      previousRoomStep,
+      freshSession: fresh,
+      rawRoomStep: fresh.roomStep || fresh.currentStep
+    });
+    lastSyncedRoomStep = nav.effectiveRoomStep;
+    fresh.roomStep = nav.effectiveRoomStep;
+
     const activeEl = document.activeElement;
     const isTypingInForm = isFormInputElement(activeEl);
-    if (isTypingInForm && !renderOpts.focusId) {
-      deferLiveRenderUntilBlur(activeEl, popStamp);
-      renderChrome(state.currentStep === "claiming-settle" ? calculateShares(state) : null, { popStamp });
-    } else {
+
+    if (nav.forcedFallbackFrom) {
+      cancelRouletteSpin();
+      fresh.currentStep = nav.nextLocalStep;
+      pendingAutoAdvanceStep = null;
       liveRenderDeferred = false;
       liveDeferredPopStamp = false;
       deferredBlurTarget = null;
-      render({ popStamp, preserveScrollAnchor: true, ...renderOpts });
+      state = normalize(fresh);
+      showToast(nav.fallbackReason, "warn", 4200);
+      render({ popStamp: true, ...renderOpts });
+      if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
+    } else if (isTypingInForm && !renderOpts.focusId) {
+      fresh.currentStep = previousLocalStep;
+      if (nav.autoMovedToSettle) {
+        pendingAutoAdvanceStep = "claiming-settle";
+      } else if (nav.effectiveRoomStep !== "claiming-settle") {
+        pendingAutoAdvanceStep = null;
+      }
+      state = normalize(fresh);
+      deferLiveRenderUntilBlur(activeEl, popStamp);
+      renderChrome(state.currentStep === "claiming-settle" ? calculateShares(state) : null, { popStamp });
+    } else {
+      fresh.currentStep = nav.nextLocalStep;
+      pendingAutoAdvanceStep = null;
+      liveRenderDeferred = false;
+      liveDeferredPopStamp = false;
+      deferredBlurTarget = null;
+      state = normalize(fresh);
+      if (nav.autoMovedToSettle) {
+        cancelRouletteSpin();
+        showToast("Receipt is ready \u2014 tap what you ate!");
+        render({ popStamp: true, ...renderOpts });
+        if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+          window.scrollTo({ top: 0, behavior: "auto" });
+        }
+      } else {
+        render({ popStamp, preserveScrollAnchor: true, ...renderOpts });
+      }
     }
     const invDlg = document.getElementById("inviteDialog");
     if (invDlg && invDlg.open) renderInviteDialogBody();
@@ -4436,9 +4595,13 @@ async function enterLiveRoom(roomId, options = {}) {
   liveRenderDeferred = false;
   liveDeferredPopStamp = false;
   deferredBlurTarget = null;
+  pendingAutoAdvanceStep = null;
 
   const liveState = await SessionStore.adapters.cloud.fetchRoom(roomId);
-  lastSyncedRoomStep = liveState.currentStep;
+  const validRoomStep = clampStageToValid(liveState, liveState.roomStep || liveState.currentStep);
+  liveState.roomStep = validRoomStep;
+  liveState.currentStep = validRoomStep;
+  lastSyncedRoomStep = validRoomStep;
   lastLiveRefreshCompletedAt = Date.now();
   state = normalize(liveState);
   syncUrlRoomCode(state.roomCode);
@@ -7015,6 +7178,7 @@ function renderMemberRepaymentSection(calc) {
   }
 
   const maxAttr = Math.max(0.01, unsubmittedMax).toFixed(2);
+  const showEditingNotice = Boolean(isLiveMode() && !pendingJoinLookup && state.roomStep === "taya-entry");
 
   return `
     <form id="repayForm" class="payment-card" novalidate>
@@ -7022,6 +7186,7 @@ function renderMemberRepaymentSection(calc) {
         <h2 class="section-title">Submit your payment</h2>
         <span class="pill-tag" data-tone="neutral">Max ${formatPeso(unsubmittedMax)}</span>
       </div>
+      <p id="repayEditingNotice" class="repay-editing-notice" role="status"${showEditingNotice ? "" : " hidden"}>Bill is being edited. Amounts may change.</p>
 
       <div class="field-row-even">
         <div class="field-group">
@@ -8512,10 +8677,84 @@ function renderReceiptBody(calc = null) {
   renderStageContent(calc);
 }
 
+function syncRepayEditingNotice() {
+  if (typeof document === "undefined") return;
+  const noticeEl = document.getElementById("repayEditingNotice");
+  if (!noticeEl) return;
+  const show = Boolean(isLiveMode() && !pendingJoinLookup && state.roomStep === "taya-entry");
+  noticeEl.hidden = !show;
+}
+
+function ensureInteractiveNotCoveredByLiveBanner() {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const wrap = document.getElementById("liveStepBannerWrap");
+  if (!wrap || wrap.hidden || typeof wrap.getBoundingClientRect !== "function") return;
+  const bannerTop = wrap.getBoundingClientRect().top;
+  if (!Number.isFinite(bannerTop) || bannerTop <= 0) return;
+
+  const roleBar = document.getElementById("roleBar");
+  const safeTop = (roleBar && typeof roleBar.getBoundingClientRect === "function"
+    ? roleBar.getBoundingClientRect().bottom
+    : 60) + 10;
+  const viewportH = typeof window.innerHeight === "number" && window.innerHeight > 0 ? window.innerHeight : 667;
+
+  const targets = [];
+  const activeEl = document.activeElement;
+  if (isFormInputElement(activeEl)) targets.push(activeEl);
+  const submitBtn = document.querySelector('#repayForm button[type="submit"]');
+  if (submitBtn && targets.indexOf(submitBtn) === -1) targets.push(submitBtn);
+
+  let maxOverlap = 0;
+  let minTargetTop = Infinity;
+  targets.forEach((el) => {
+    if (!el || typeof el.getBoundingClientRect !== "function") return;
+    const r = el.getBoundingClientRect();
+    if (r.height <= 0) return;
+    if (r.top < viewportH && r.bottom > safeTop) {
+      const overlap = r.bottom - (bannerTop - 8);
+      if (overlap > maxOverlap) maxOverlap = overlap;
+      if (r.top < minTargetTop) minTargetTop = r.top;
+    }
+  });
+
+  if (maxOverlap > 1 && typeof window.scrollBy === "function") {
+    const maxSafeScroll = Math.max(0, minTargetTop - safeTop);
+    const nudge = Math.min(Math.ceil(maxOverlap), Math.floor(maxSafeScroll));
+    if (nudge > 0) window.scrollBy(0, nudge);
+  }
+}
+
+function renderLiveStepBanner() {
+  if (typeof document === "undefined") return;
+  const wrap = document.getElementById("liveStepBannerWrap");
+  const textEl = document.getElementById("liveStepBannerText");
+  const btnEl = document.getElementById("liveStepBannerBtn");
+  const info = getLiveRoomStepBannerInfo(state);
+  const visible = Boolean(info);
+
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle("has-live-step-banner", visible);
+  }
+  if (!wrap) return;
+  if (!visible) {
+    wrap.hidden = true;
+    return;
+  }
+  if (textEl) textEl.textContent = info.text;
+  if (btnEl) {
+    btnEl.textContent = info.actionLabel;
+    btnEl.dataset.targetStep = info.targetStep;
+  }
+  wrap.hidden = false;
+}
+
 function renderChrome(calc = null, options = {}) {
   renderRoleBar(calc);
   renderStamp(Boolean(options.popStamp), calc);
   renderDock(calc);
+  renderLiveStepBanner();
+  syncRepayEditingNotice();
+  ensureInteractiveNotCoveredByLiveBanner();
 }
 
 function findClaimSettleAnchorElement(anchor) {
@@ -8633,6 +8872,7 @@ function render(options = {}) {
   renderChrome(calc, options);
   renderReceiptBody(calc);
   restoreClaimSettleScrollAnchor(scrollAnchor);
+  ensureInteractiveNotCoveredByLiveBanner();
 
   if (preservedId) {
     const restored = document.getElementById(preservedId);
@@ -9341,8 +9581,24 @@ function goToStage(stage, options = {}) {
 
   cancelRouletteSpin();
   tayaRerollUnlocked = false;
-  if (isLiveMode() && (isLiveHost() || isViewerTaya()) && !isLiveWriteBlocked()) {
-    scheduleLiveRoomFieldsSync({ current_step: stage }, true);
+  localNavEpoch += 1;
+  pendingAutoAdvanceStep = null;
+  liveRenderDeferred = false;
+  liveDeferredPopStamp = false;
+  deferredBlurTarget = null;
+  if (
+    isLiveMode() &&
+    options.syncRoomStep !== false &&
+    (isLiveHost() || isViewerTaya()) &&
+    !isLiveWriteBlocked()
+  ) {
+    state.roomStep = stage;
+    lastSyncedRoomStep = stage;
+    pendingStepWrites += 1;
+    Promise.resolve(scheduleLiveRoomFieldsSync({ current_step: stage }, true)).finally(() => {
+      pendingStepWrites -= 1;
+      if (pendingStepWrites === 0) refreshLiveRoomSilently();
+    });
   }
   const curIdx = STAGES.indexOf(state.currentStep);
   const nextIdx = STAGES.indexOf(stage);
@@ -9398,6 +9654,16 @@ function initEventListeners() {
     billsBtn.addEventListener("click", () => {
       SoundFX.playClick();
       openBillsDialog();
+    });
+  }
+
+  const liveStepBannerBtn = document.getElementById("liveStepBannerBtn");
+  if (liveStepBannerBtn) {
+    liveStepBannerBtn.addEventListener("click", () => {
+      const info = getLiveRoomStepBannerInfo(state);
+      if (!info || !canEnterStage(state, info.targetStep)) return;
+      SoundFX.playClick();
+      goToStage(info.targetStep, { syncRoomStep: false });
     });
   }
 

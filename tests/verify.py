@@ -206,6 +206,9 @@ def check_static_and_security() -> int:
     expect(".zero-share-confirm-card" in css and ".zero-share-confirm-btn" in css, "styles.css missing .zero-share-confirm-card styles")
     expect("scroll-margin-top:" in css and ".zero-share-confirm-card," in css, "styles.css missing scroll-margin-top for Review Split / Settle anchors")
     expect("unclaimed item${" not in app and 'sub: "UNCLAIMED ITEMS"' not in app, "app.js must count unclaimed servings, not unclaimed items")
+    expect('id="liveStepBannerWrap"' in html and 'id="liveStepBannerBtn"' in html, "index.html missing fixed #liveStepBannerWrap strip above bottom dock")
+    expect(".live-step-banner-wrap" in css and ".repay-editing-notice" in css and "body.has-live-step-banner" in css, "styles.css missing fixed Live step banner or repay editing notice styles")
+    expect("resolveLiveRoomStepTransition" in app and "getLiveRoomStepBannerInfo" in app and "renderLiveStepBanner" in app and "syncRepayEditingNotice" in app and "Bill is being edited. Amounts may change." in app and "The receipt is being edited" in app, "app.js missing Live Mode navigation state machine, neutral banner, or payment editing notice")
     expect("Rounded up \\u20B10.01" not in app, "app.js must not hardcode Rounded up ₱0.01")
     expect("host_add_participant" in schema and "host_rename_participant" in schema and "host_remove_unclaimed_participant" in schema, "schema.sql missing late-participant Host RPCs")
     expect("getParticipantRemovalGuard" in app and "canManageSquad" in app and "openSquadDialog" in app and "openSquadModalBtn" in app, "app.js missing Manage Squad modal & removal guards")
@@ -409,7 +412,10 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     settle_render_block = app_src[app_src.index("function renderGuestUpgradeStripHtml(") : app_src.index("function bindLobbyEvents(")]
     stamp_dock_block = app_src[app_src.index("function getStampInfo(") : app_src.index("/* --------------------------------------------------------------------------\n   9. Rendering")]
     scroll_anchor_block = app_src[app_src.index("function findClaimSettleAnchorElement(") : app_src.index("function render(options = {}) {")]
-    defer_render_block = app_src[app_src.index("function handlePayMethodSelectChange(") : app_src.index("async function refreshLiveRoomSilently(")]
+    live_banner_chrome_block = app_src[app_src.index("function syncRepayEditingNotice(") : app_src.index("function renderChrome(")]
+    schedule_sync_block = app_src[app_src.index("function scheduleLiveRoomFieldsSync(") : app_src.index("function formatReceiptDate(")]
+    defer_render_block = app_src[app_src.index("function handlePayMethodSelectChange(") : app_src.index("async function enterLiveRoom(")]
+    goto_stage_block = app_src[app_src.index("function goToStage(") : app_src.index("function initEventListeners(")]
     guide_dialog_block = app_src[app_src.index("const GUIDE_STEP_COUNT =") : app_src.index("/* --- Scoped Add / Manage Squad Modal")]
     squad_btn_block = app_src[app_src.index("function renderEditSquadButtonHtml(") : app_src.index("function renderTayaEntryStage(")]
     archive_block = app_src[app_src.index("function cleanupLegacyRecentKey()") : app_src.index("  load(options = {}) {")] + "};"
@@ -515,12 +521,28 @@ var hostEmergencyEditMode = false;
 {settled_check_block}
 var authUser = null;
 var SessionStore = {{
-  isLive: function(s) {{ return Boolean(s && s.sessionMode === "cloud-room" && s.liveRoomId); }}
+  isLive: function(s) {{ return Boolean(s && s.sessionMode === "cloud-room" && s.liveRoomId); }},
+  adapters: {{
+    cloud: {{ fetchRoom: function() {{ return Promise.resolve(null); }} }},
+    local: {{ load: function() {{ return createBlankSession(); }} }}
+  }}
 }};
 {squad_guard_block}
 {guide_dialog_block}
 var state = null;
 var liveConnectionStatus = "connected";
+var pendingJoinLookup = null;
+var pendingJoinLoading = false;
+var pendingJoinError = "";
+var pendingAutoAdvanceStep = null;
+var localNavEpoch = 0;
+var pendingStepWrites = 0;
+var liveRefreshInFlight = false;
+var liveRefreshQueued = false;
+var lastSyncedRoomStep = null;
+var lastLiveRefreshCompletedAt = 0;
+var roomFieldSyncTimer = null;
+var renamingParticipantId = null;
 var pendingConfirms = new Set();
 var isWalletFormOpen = false;
 var savedWalletsCache = [];
@@ -541,16 +563,28 @@ var liveRenderDeferred = false;
 var liveDeferredPopStamp = false;
 var deferredBlurTarget = null;
 var testRenderSpy = null;
+var testToasts = [];
 function render(opts) {{ if (typeof testRenderSpy === "function") testRenderSpy(opts); }}
+function renderChrome() {{}}
+function renderInviteDialogBody() {{}}
+function renderSquadDialogBody() {{}}
+function unsubscribeLiveRoom() {{}}
+function leaveLiveRoomToPassAround() {{}}
+function transitionToStage(stage) {{ state.currentStep = stage; render(); }}
+function cancelRouletteSpin() {{ isSpinning = false; }}
+function showToast(msg, tone) {{ testToasts.push({{ msg: msg, tone: tone || "info" }}); }}
 function getDefaultPayMethodForWallet() {{ return "GCash"; }}
 function canUseNativeShare() {{ return false; }}
 function prefersReducedMotion() {{ return true; }}
 {settle_helpers_block}
+{schedule_sync_block}
 {squad_btn_block}
 {stamp_dock_block}
 {settle_render_block}
+{live_banner_chrome_block}
 {scroll_anchor_block}
 {defer_render_block}
+{goto_stage_block}
 {onboard_keys_block}
 {archive_block}
 {reset_block}
@@ -1531,6 +1565,162 @@ test("U24 Claim & Settle scroll anchor prevents screen jump on remote Live Room 
   }}
 }});
 
+test("U25 Live Mode navigation auto-moves ONLY on advance to Claim & Settle, uses neutral banner copy, keeps payment enabled during Encode, and handles late joiners & invalid screens", () => {{
+  var prevState = state;
+  var prevAuth = authUser;
+  var prevPending = pendingJoinLookup;
+  try {{
+    pendingJoinLookup = null;
+    authUser = {{ id: "u_guest", is_anonymous: true }};
+    var liveBase = makeSession({{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_nav_1",
+      hostUid: "u_host",
+      tayaUid: "u_host",
+      myParticipantId: "p2",
+      activeViewerId: "p2",
+      tayaId: "p1",
+      participants: [
+        {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+        {{ id: "p2", name: "Ben", isLibre: false, userId: "u_guest" }}
+      ],
+      items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}] }}]
+    }});
+
+    // 1. Non-settle transitions keep member on current screen (never yanked)
+    var rLobbyToRoulette = resolveLiveRoomStepTransition({{
+      previousLocalStep: "lobby",
+      previousRoomStep: "lobby",
+      freshSession: liveBase,
+      rawRoomStep: "roulette"
+    }});
+    eq(rLobbyToRoulette.nextLocalStep, "lobby");
+    eq(rLobbyToRoulette.effectiveRoomStep, "roulette");
+    eq(rLobbyToRoulette.autoMovedToSettle, false);
+
+    var rRouletteToEncode = resolveLiveRoomStepTransition({{
+      previousLocalStep: "lobby",
+      previousRoomStep: "roulette",
+      freshSession: liveBase,
+      rawRoomStep: "taya-entry"
+    }});
+    eq(rRouletteToEncode.nextLocalStep, "lobby");
+    eq(rRouletteToEncode.effectiveRoomStep, "taya-entry");
+    eq(rRouletteToEncode.autoMovedToSettle, false);
+
+    var rBackToEncode = resolveLiveRoomStepTransition({{
+      previousLocalStep: "claiming-settle",
+      previousRoomStep: "claiming-settle",
+      freshSession: liveBase,
+      rawRoomStep: "taya-entry"
+    }});
+    eq(rBackToEncode.nextLocalStep, "claiming-settle", "member stays on Claim & Settle when Host/Taya clicks Edit Bill");
+    eq(rBackToEncode.effectiveRoomStep, "taya-entry");
+    eq(rBackToEncode.autoMovedToSettle, false);
+    eq(rBackToEncode.forcedFallbackFrom, null);
+
+    // 2. Advancing to Claim & Settle auto-moves members who are on earlier steps
+    ["lobby", "roulette", "taya-entry"].forEach((fromStep) => {{
+      var adv = resolveLiveRoomStepTransition({{
+        previousLocalStep: fromStep,
+        previousRoomStep: "taya-entry",
+        freshSession: liveBase,
+        rawRoomStep: "claiming-settle"
+      }});
+      eq(adv.nextLocalStep, "claiming-settle", "auto-moves from " + fromStep + " to claiming-settle");
+      eq(adv.autoMovedToSettle, true);
+    }});
+
+    // Already on Claim & Settle when room returns taya-entry -> claiming-settle: no redundant auto-move
+    var alreadySettle = resolveLiveRoomStepTransition({{
+      previousLocalStep: "claiming-settle",
+      previousRoomStep: "taya-entry",
+      freshSession: liveBase,
+      rawRoomStep: "claiming-settle"
+    }});
+    eq(alreadySettle.nextLocalStep, "claiming-settle");
+    eq(alreadySettle.autoMovedToSettle, false);
+
+    // Member peeking at Lobby while roomStep was ALREADY claiming-settle is NOT yanked back
+    var peekLobby = resolveLiveRoomStepTransition({{
+      previousLocalStep: "lobby",
+      previousRoomStep: "claiming-settle",
+      freshSession: liveBase,
+      rawRoomStep: "claiming-settle"
+    }});
+    eq(peekLobby.nextLocalStep, "lobby");
+    eq(peekLobby.autoMovedToSettle, false);
+
+    // 3. Neutral banner wording across all 4 roomStep values & hidden when matched/offline
+    var cases = [
+      ["claiming-settle", "taya-entry", "The receipt is being edited", "Go to Encode"],
+      ["claiming-settle", "lobby", "The squad list is being updated", "Go to Lobby"],
+      ["lobby", "roulette", "Taya Roulette is open", "Go to Roulette"],
+      ["lobby", "claiming-settle", "Bill is ready to claim & settle", "Go to Settle"]
+    ];
+    cases.forEach(([cur, rm, expectedText, expectedBtn]) => {{
+      var s = normalize(Object.assign({{}}, liveBase, {{ currentStep: cur, roomStep: rm }}));
+      var info = getLiveRoomStepBannerInfo(s);
+      ok(info !== null, "banner visible when " + cur + " !== " + rm);
+      eq(info.text, expectedText);
+      eq(info.actionLabel, expectedBtn);
+      eq(info.targetStep, rm);
+    }});
+    eq(getLiveRoomStepBannerInfo(normalize(Object.assign({{}}, liveBase, {{ currentStep: "claiming-settle", roomStep: "claiming-settle" }}))), null, "hidden when steps match");
+    eq(getLiveRoomStepBannerInfo(normalize(Object.assign({{}}, liveBase, {{ sessionMode: "pass-around", liveRoomId: null, currentStep: "claiming-settle", roomStep: "taya-entry" }}))), null, "hidden offline");
+
+    // 4. Payment form shows non-disabling editing notice while roomStep === "taya-entry"
+    state = normalize(Object.assign({{}}, liveBase, {{ currentStep: "claiming-settle", roomStep: "taya-entry" }}));
+    var repayHtmlEdit = renderMemberRepaymentSection(calculateShares(state));
+    ok(repayHtmlEdit.indexOf('id="repayEditingNotice"') > -1 && repayHtmlEdit.indexOf("Bill is being edited. Amounts may change.") > -1, "renders editing notice");
+    ok(repayHtmlEdit.indexOf('id="repayEditingNotice" class="repay-editing-notice" role="status">') > -1, "notice is visible when roomStep=taya-entry");
+    ok(repayHtmlEdit.indexOf('<button type="submit" class="btn-primary btn-accent" >') > -1 || !/type="submit"[^>]*disabled/.test(repayHtmlEdit), "payment submit button stays enabled");
+
+    state = normalize(Object.assign({{}}, liveBase, {{ currentStep: "claiming-settle", roomStep: "claiming-settle" }}));
+    var repayHtmlNormal = renderMemberRepaymentSection(calculateShares(state));
+    ok(repayHtmlNormal.indexOf('id="repayEditingNotice" class="repay-editing-notice" role="status" hidden>') > -1, "notice hidden when roomStep=claiming-settle");
+
+    // 5. Late joiner clamping & invalid-screen fallbacks
+    var noItems = Object.assign({{}}, liveBase, {{ items: [] }});
+    eq(clampStageToValid(noItems, "claiming-settle"), "taya-entry", "late joiner clamps stale claiming-settle to taya-entry when 0 items");
+    var fallItems = resolveLiveRoomStepTransition({{
+      previousLocalStep: "claiming-settle",
+      previousRoomStep: "claiming-settle",
+      freshSession: noItems,
+      rawRoomStep: "taya-entry"
+    }});
+    eq(fallItems.nextLocalStep, "taya-entry");
+    eq(fallItems.forcedFallbackFrom, "claiming-settle");
+    ok(/cleared/i.test(fallItems.fallbackReason));
+
+    var noTaya = Object.assign({{}}, liveBase, {{ tayaId: null }});
+    var fallTaya = resolveLiveRoomStepTransition({{
+      previousLocalStep: "taya-entry",
+      previousRoomStep: "taya-entry",
+      freshSession: noTaya,
+      rawRoomStep: "roulette"
+    }});
+    eq(fallTaya.nextLocalStep, "roulette");
+    eq(fallTaya.forcedFallbackFrom, "taya-entry");
+    ok(/Taya/i.test(fallTaya.fallbackReason));
+
+    var oneFriend = Object.assign({{}}, liveBase, {{ participants: [{{ id: "p1", name: "Alex", isLibre: false }}], tayaId: null, items: [] }});
+    var fallSquad = resolveLiveRoomStepTransition({{
+      previousLocalStep: "roulette",
+      previousRoomStep: "roulette",
+      freshSession: oneFriend,
+      rawRoomStep: "lobby"
+    }});
+    eq(fallSquad.nextLocalStep, "lobby");
+    eq(fallSquad.forcedFallbackFrom, "roulette");
+    ok(/2 friends/i.test(fallSquad.fallbackReason));
+  }} finally {{
+    state = prevState;
+    authUser = prevAuth;
+    pendingJoinLookup = prevPending;
+  }}
+}});
+
 // === B. END-TO-END 4-STAGE LIFECYCLE SIMULATION ===
 test("E01 4-stage barkada bill lifecycle: lobby -> roulette -> taya-entry -> settle + refund", () => {{
   var s = createBlankSession();
@@ -2140,6 +2330,312 @@ asyncTests.push(["F10 Picking a payment Method saves choice, blurs SELECT, and f
     liveRenderDeferred = false;
     liveDeferredPopStamp = false;
     deferredBlurTarget = null;
+  }}
+}}]);
+
+asyncTests.push(["F11 Fixed banner and payment editing notice appear via renderChrome while an input is focused without losing typed text, and deferred advance to Settle flushes on blur", async () => {{
+  var prevState = state;
+  var prevDoc = globalThis.document;
+  var prevSpy = testRenderSpy;
+  var prevScrollBy = window.scrollBy;
+  var prevScrollTo = window.scrollTo;
+  var prevInnerH = window.innerHeight;
+  var prevPending = pendingJoinLookup;
+  try {{
+    pendingJoinLookup = null;
+    testToasts = [];
+    var renderCalls = [];
+    testRenderSpy = function(opts) {{ renderCalls.push(opts); }};
+    var scrolledBy = [];
+    window.scrollBy = function(x, y) {{ scrolledBy.push({{ x: x, y: y }}); }};
+    window.scrollTo = function() {{}};
+    window.innerHeight = 667;
+
+    liveRenderDeferred = false;
+    liveDeferredPopStamp = false;
+    deferredBlurTarget = null;
+    pendingAutoAdvanceStep = null;
+
+    var bodyClasses = {{}};
+    var wrapEl = {{ hidden: true, getBoundingClientRect: function() {{ return {{ top: 483, bottom: 523, height: 40 }}; }} }};
+    var textEl = {{ textContent: "" }};
+    var btnEl = {{ textContent: "", dataset: {{}} }};
+    var noticeEl = {{ hidden: true }};
+    var roleBarEl = {{ getBoundingClientRect: function() {{ return {{ top: 12, bottom: 60, height: 48 }}; }} }};
+    var inputBottom = 390;
+    var submitBottom = 435;
+    var blurListeners = [];
+    var mockRefInput = {{
+      id: "payRefInput",
+      tagName: "INPUT",
+      value: "GCASH-4201",
+      addEventListener: function(type, fn) {{ if (type === "blur") blurListeners.push(fn); }},
+      getBoundingClientRect: function() {{ return {{ top: inputBottom - 42, bottom: inputBottom, height: 42 }}; }},
+      closest: function() {{ return null; }}
+    }};
+    var mockSubmitBtn = {{
+      getBoundingClientRect: function() {{ return {{ top: submitBottom - 44, bottom: submitBottom, height: 44 }}; }}
+    }};
+
+    globalThis.document = {{
+      activeElement: mockRefInput,
+      body: {{
+        classList: {{
+          toggle: function(name, force) {{ if (force) bodyClasses[name] = true; else delete bodyClasses[name]; }}
+        }}
+      }},
+      getElementById: function(id) {{
+        if (id === "liveStepBannerWrap") return wrapEl;
+        if (id === "liveStepBannerText") return textEl;
+        if (id === "liveStepBannerBtn") return btnEl;
+        if (id === "repayEditingNotice") return noticeEl;
+        if (id === "roleBar") return roleBarEl;
+        return null;
+      }},
+      querySelector: function(sel) {{
+        if (sel === '#repayForm button[type="submit"]') return mockSubmitBtn;
+        return null;
+      }}
+    }};
+
+    // 1. Guest is actively typing in #payRefInput on Claim & Settle; room moves to Encode (taya-entry)
+    state = normalize(makeSession({{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_focus_1",
+      hostUid: "u_host",
+      tayaUid: "u_host",
+      myParticipantId: "p2",
+      activeViewerId: "p2",
+      currentStep: "claiming-settle",
+      roomStep: "taya-entry",
+      items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [{{ participantId: "p2", slots: 1 }}] }}]
+    }}));
+    deferLiveRenderUntilBlur(mockRefInput, false);
+    renderLiveStepBanner();
+    syncRepayEditingNotice();
+    ensureInteractiveNotCoveredByLiveBanner();
+
+    eq(wrapEl.hidden, false, "fixed banner visible while input is focused");
+    eq(textEl.textContent, "The receipt is being edited");
+    eq(btnEl.textContent, "Go to Encode");
+    eq(bodyClasses["has-live-step-banner"], true);
+    eq(noticeEl.hidden, false, "repay editing notice visible even while typing");
+    eq(globalThis.document.activeElement, mockRefInput, "input focus preserved");
+    eq(mockRefInput.value, "GCASH-4201", "typed text preserved");
+    eq(liveRenderDeferred, true);
+    eq(renderCalls.length, 0, "body render stayed deferred");
+    eq(scrolledBy.length, 0, "no scroll nudge when form is already above banner");
+
+    // 2. If I've Paid button would be covered by banner (bottom 512 > bannerTop - 8 = 475), nudges just enough
+    submitBottom = 512;
+    ensureInteractiveNotCoveredByLiveBanner();
+    eq(scrolledBy.length, 1, "nudges scroll when submit button overlaps fixed banner");
+    ok(scrolledBy[0].y >= 37, "nudge clears banner + 8px margin (got " + scrolledBy[0].y + ")");
+
+    // 3. Separate Host typing in Lobby while room advances to Claim & Settle -> stays in Lobby with banner while typing, auto-advances on blur
+    state = normalize(makeSession({{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_focus_1",
+      hostUid: "u_host",
+      tayaUid: "u_taya",
+      currentStep: "lobby",
+      roomStep: "claiming-settle",
+      items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}]
+    }}));
+    liveRenderDeferred = false;
+    deferredBlurTarget = null;
+    blurListeners = [];
+    pendingAutoAdvanceStep = "claiming-settle";
+    deferLiveRenderUntilBlur(mockRefInput, true);
+    renderLiveStepBanner();
+    eq(state.currentStep, "lobby", "stays on Lobby while typing");
+    eq(textEl.textContent, "Bill is ready to claim & settle");
+    eq(btnEl.textContent, "Go to Settle");
+
+    // Blur -> flushes pending auto-advance to Claim & Settle
+    globalThis.document.activeElement = {{ tagName: "BODY" }};
+    blurListeners.splice(0).forEach(function(fn) {{ fn({{ relatedTarget: null }}); }});
+    await new Promise(function(resolve) {{ setTimeout(resolve, 25); }});
+    eq(state.currentStep, "claiming-settle", "auto-advances to Claim & Settle after blur");
+    eq(pendingAutoAdvanceStep, null);
+    eq(renderCalls.length, 1);
+  }} finally {{
+    state = prevState;
+    globalThis.document = prevDoc;
+    testRenderSpy = prevSpy;
+    window.scrollBy = prevScrollBy;
+    window.scrollTo = prevScrollTo;
+    window.innerHeight = prevInnerH;
+    pendingJoinLookup = prevPending;
+    liveRenderDeferred = false;
+    liveDeferredPopStamp = false;
+    deferredBlurTarget = null;
+    pendingAutoAdvanceStep = null;
+  }}
+}}]);
+
+asyncTests.push(["F12 Live navigation race guard prevents stale fetchRoom replies from overwriting Host back-to-Encode, Host forward-to-Settle, or member banner tap", async () => {{
+  var prevState = state;
+  var prevAuth = authUser;
+  var prevDoc = globalThis.document;
+  var prevSpy = testRenderSpy;
+  var prevFetchRoom = SessionStore.adapters.cloud.fetchRoom;
+  var prevUpdateRoomFields = window.ReceivoCloud.updateRoomFields;
+  var prevScrollTo = window.scrollTo;
+  try {{
+    window.scrollTo = function() {{}};
+    testRenderSpy = function() {{}};
+    globalThis.document = {{ activeElement: null, getElementById: function() {{ return null; }} }};
+
+    var sleep = function(ms) {{ return new Promise(function(resolve) {{ setTimeout(resolve, ms); }}); }};
+    var waitIdle = async function() {{
+      for (var w = 0; w < 60; w += 1) {{
+        if (!liveRefreshInFlight && !liveRefreshQueued && pendingStepWrites === 0) break;
+        await sleep(15);
+      }}
+    }};
+
+    var makeLiveRoom = function(opts) {{
+      return normalize(makeSession(Object.assign({{
+        sessionMode: "cloud-room",
+        liveRoomId: "r_race_1",
+        hostUid: "u_host",
+        tayaUid: "u_host",
+        myParticipantId: "p1",
+        activeViewerId: "p1",
+        tayaId: "p1",
+        participants: [
+          {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+          {{ id: "p2", name: "Ben", isLibre: false, userId: "u_guest" }}
+        ],
+        items: [{{ id: "i1", name: "Iced Tea", qty: 2, price: 180, splitMode: "qty", claims: [] }}]
+      }}, opts || {{}})));
+    }};
+
+    var serverStep = "claiming-settle";
+    var fetchDelayMs = 60;
+    var writeDelayMs = 30;
+    var fetchCount = 0;
+    var updateCalls = [];
+
+    SessionStore.adapters.cloud.fetchRoom = async function() {{
+      fetchCount += 1;
+      var snapStep = serverStep; // captured at request start -> stale if server changes while in flight
+      await sleep(fetchDelayMs);
+      return makeLiveRoom({{
+        currentStep: snapStep,
+        roomStep: snapStep,
+        myParticipantId: authUser && authUser.id === "u_guest" ? "p2" : "p1",
+        activeViewerId: authUser && authUser.id === "u_guest" ? "p2" : "p1"
+      }});
+    }};
+    window.ReceivoCloud.updateRoomFields = async function(roomId, patch) {{
+      updateCalls.push({{ roomId: roomId, patch: patch }});
+      await sleep(writeDelayMs);
+      if (patch && patch.current_step) serverStep = patch.current_step;
+      return {{ ok: true }};
+    }};
+
+    // 1. Host back-to-Encode (claiming-settle -> taya-entry): fetchRoom 60ms > updateRoomFields 30ms
+    liveRefreshInFlight = false;
+    liveRefreshQueued = false;
+    pendingStepWrites = 0;
+    liveRenderDeferred = false;
+    pendingAutoAdvanceStep = null;
+    authUser = {{ id: "u_host", is_anonymous: false }};
+    serverStep = "claiming-settle";
+    fetchDelayMs = 60;
+    writeDelayMs = 30;
+    fetchCount = 0;
+    updateCalls = [];
+    state = makeLiveRoom({{ currentStep: "claiming-settle", roomStep: "claiming-settle" }});
+    lastSyncedRoomStep = "claiming-settle";
+
+    var pBack = refreshLiveRoomSilently();
+    await sleep(10);
+    goToStage("taya-entry");
+    eq(state.currentStep, "taya-entry", "Host immediately moves to taya-entry");
+    await pBack;
+    await waitIdle();
+    eq(state.currentStep, "taya-entry", "stale fetchRoom must NOT bounce Host back to claiming-settle");
+    eq(state.roomStep, "taya-entry", "roomStep synced to taya-entry");
+    eq(pendingStepWrites, 0);
+    ok(fetchCount >= 2, "follow-up refresh ran after stale reply was discarded");
+
+    // 1b. Host back-to-Encode with reverse timing (fetchRoom 20ms < updateRoomFields 60ms -> hits pendingStepWrites > 0 guard)
+    serverStep = "claiming-settle";
+    fetchDelayMs = 20;
+    writeDelayMs = 60;
+    state = makeLiveRoom({{ currentStep: "claiming-settle", roomStep: "claiming-settle" }});
+    lastSyncedRoomStep = "claiming-settle";
+    var pBackFast = refreshLiveRoomSilently();
+    await sleep(5);
+    goToStage("taya-entry");
+    await pBackFast;
+    await waitIdle();
+    eq(state.currentStep, "taya-entry", "pendingStepWrites guard blocks fast stale fetchRoom before DB write finishes");
+    eq(state.roomStep, "taya-entry");
+    eq(pendingStepWrites, 0);
+
+    // 2. Host forward-to-Settle (taya-entry -> claiming-settle): fetchRoom 60ms > updateRoomFields 30ms
+    serverStep = "taya-entry";
+    fetchDelayMs = 60;
+    writeDelayMs = 30;
+    fetchCount = 0;
+    state = makeLiveRoom({{ currentStep: "taya-entry", roomStep: "taya-entry" }});
+    lastSyncedRoomStep = "taya-entry";
+
+    var pFwd = refreshLiveRoomSilently();
+    await sleep(10);
+    goToStage("claiming-settle");
+    eq(state.currentStep, "claiming-settle", "Host immediately advances to claiming-settle");
+    await pFwd;
+    await waitIdle();
+    eq(state.currentStep, "claiming-settle", "stale fetchRoom must NOT overwrite Host forward-to-Settle");
+    eq(state.roomStep, "claiming-settle");
+    eq(getLiveRoomStepBannerInfo(state), null, "no stale editing banner after forward-to-Settle");
+    eq(pendingStepWrites, 0);
+
+    // 3. Member (Guest) tapping the fixed banner during an in-flight refresh (claiming-settle -> taya-entry, syncRoomStep: false)
+    authUser = {{ id: "u_guest", is_anonymous: true }};
+    serverStep = "taya-entry";
+    fetchDelayMs = 60;
+    writeDelayMs = 30;
+    fetchCount = 0;
+    updateCalls = [];
+    state = makeLiveRoom({{
+      myParticipantId: "p2",
+      activeViewerId: "p2",
+      currentStep: "claiming-settle",
+      roomStep: "taya-entry"
+    }});
+    lastSyncedRoomStep = "taya-entry";
+
+    var pMember = refreshLiveRoomSilently();
+    await sleep(10);
+    var bannerInfo = getLiveRoomStepBannerInfo(state);
+    ok(bannerInfo && bannerInfo.targetStep === "taya-entry");
+    goToStage(bannerInfo.targetStep, {{ syncRoomStep: false }});
+    eq(state.currentStep, "taya-entry", "member immediately moves to banner target");
+    await pMember;
+    await waitIdle();
+    eq(state.currentStep, "taya-entry", "stale refresh captured on claiming-settle must NOT yank member back");
+    eq(state.roomStep, "taya-entry");
+    eq(updateCalls.length, 0, "member banner tap never writes rooms.current_step");
+    ok(fetchCount >= 2, "member queued a fresh refresh after epoch change");
+  }} finally {{
+    state = prevState;
+    authUser = prevAuth;
+    globalThis.document = prevDoc;
+    testRenderSpy = prevSpy;
+    SessionStore.adapters.cloud.fetchRoom = prevFetchRoom;
+    window.ReceivoCloud.updateRoomFields = prevUpdateRoomFields;
+    window.scrollTo = prevScrollTo;
+    liveRefreshInFlight = false;
+    liveRefreshQueued = false;
+    pendingStepWrites = 0;
+    liveRenderDeferred = false;
+    pendingAutoAdvanceStep = null;
   }}
 }}]);
 

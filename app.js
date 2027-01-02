@@ -1054,6 +1054,8 @@ let liveUnsubscribe = null;
 let liveRefreshInFlight = false;
 let liveRefreshQueued = false;
 let liveRenderDeferred = false;
+let liveDeferredPopStamp = false;
+let deferredBlurTarget = null;
 let lastSyncedRoomStep = null;
 let hostEmergencyEditMode = false;
 let pendingJoinLookup = null;
@@ -3342,6 +3344,8 @@ function resetLiveRuntimeState() {
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
+  liveDeferredPopStamp = false;
+  deferredBlurTarget = null;
   lastSyncedRoomStep = null;
 }
 
@@ -4264,6 +4268,8 @@ function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
+  liveDeferredPopStamp = false;
+  deferredBlurTarget = null;
   lastSyncedRoomStep = null;
   closeDialogById("inviteDialog");
   closeDialogById("billsDialog");
@@ -4293,6 +4299,51 @@ function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass
   render({ popStamp: true });
 }
 
+function handlePayMethodSelectChange(selectEl) {
+  if (!selectEl) return;
+  payMethodDraft = selectEl.value;
+  if (typeof selectEl.blur === "function") selectEl.blur();
+}
+
+function isFormInputElement(el) {
+  const tag = el && el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function deferLiveRenderUntilBlur(el, popStamp = false) {
+  liveRenderDeferred = true;
+  liveDeferredPopStamp = liveDeferredPopStamp || Boolean(popStamp);
+  if (!el || deferredBlurTarget === el) return;
+  deferredBlurTarget = el;
+  el.addEventListener("blur", (evt) => {
+    if (deferredBlurTarget === el) deferredBlurTarget = null;
+    const nextTarget = evt && evt.relatedTarget;
+    if (isFormInputElement(nextTarget)) {
+      if (liveRenderDeferred) deferLiveRenderUntilBlur(nextTarget, liveDeferredPopStamp);
+      return;
+    }
+    const clickedSameForm = Boolean(
+      nextTarget &&
+      typeof nextTarget.closest === "function" &&
+      typeof el.closest === "function" &&
+      el.closest("form") &&
+      nextTarget.closest("form") === el.closest("form")
+    );
+    setTimeout(() => {
+      if (!liveRenderDeferred) return;
+      const cur = typeof document !== "undefined" ? document.activeElement : null;
+      if (isFormInputElement(cur)) {
+        deferLiveRenderUntilBlur(cur, liveDeferredPopStamp);
+        return;
+      }
+      const shouldPop = liveDeferredPopStamp;
+      liveRenderDeferred = false;
+      liveDeferredPopStamp = false;
+      render({ popStamp: shouldPop, preserveScrollAnchor: true });
+    }, clickedSameForm ? 180 : 0);
+  }, { once: true });
+}
+
 async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
   if (!isLiveMode()) return;
   if (liveRefreshInFlight) {
@@ -4312,20 +4363,15 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
     }
     state = normalize(fresh);
     const activeEl = document.activeElement;
-    const activeTag = activeEl && activeEl.tagName;
-    const isTypingInForm = activeTag === "INPUT" || activeTag === "TEXTAREA";
+    const isTypingInForm = isFormInputElement(activeEl);
     if (isTypingInForm && !renderOpts.focusId) {
-      liveRenderDeferred = true;
-      activeEl.addEventListener("blur", () => {
-        if (liveRenderDeferred) {
-          liveRenderDeferred = false;
-          render();
-        }
-      }, { once: true });
+      deferLiveRenderUntilBlur(activeEl, popStamp);
       renderChrome(state.currentStep === "claiming-settle" ? calculateShares(state) : null, { popStamp });
     } else {
       liveRenderDeferred = false;
-      render({ popStamp, ...renderOpts });
+      liveDeferredPopStamp = false;
+      deferredBlurTarget = null;
+      render({ popStamp, preserveScrollAnchor: true, ...renderOpts });
     }
     const invDlg = document.getElementById("inviteDialog");
     if (invDlg && invDlg.open) renderInviteDialogBody();
@@ -4388,6 +4434,8 @@ async function enterLiveRoom(roomId, options = {}) {
   liveConnectionStatus = "connected";
   liveRefreshQueued = false;
   liveRenderDeferred = false;
+  liveDeferredPopStamp = false;
+  deferredBlurTarget = null;
 
   const liveState = await SessionStore.adapters.cloud.fetchRoom(roomId);
   lastSyncedRoomStep = liveState.currentStep;
@@ -5523,7 +5571,11 @@ function getStampInfo(session, calc = null) {
     return { text: "PAID \u2605 THANK YOU \u2605", sub: "ALL SETTLED", tone: "green" };
   }
   if (summary.totalUnclaimedSlots > 0) {
-    return { text: `NEEDS ${summary.totalUnclaimedSlots} MORE`, sub: "UNCLAIMED ITEMS", tone: "amber" };
+    return {
+      text: `NEEDS ${summary.totalUnclaimedSlots} MORE`,
+      sub: summary.totalUnclaimedSlots === 1 ? "UNCLAIMED SERVING" : "UNCLAIMED SERVINGS",
+      tone: "amber"
+    };
   }
   if (summary.pendingApprovalCount > 0) {
     return { text: `${summary.pendingApprovalCount} PENDING`, sub: "AWAITING TAYA", tone: "amber" };
@@ -5610,7 +5662,7 @@ function getDockConfig(session, calc = null) {
   } else if (summary.settledReady) {
     settleStatus = "Everyone settled \u00B7 receipt ready!";
   } else if (summary.totalUnclaimedSlots > 0) {
-    settleStatus = `Needs ${summary.totalUnclaimedSlots} unclaimed item${summary.totalUnclaimedSlots === 1 ? "" : "s"}`;
+    settleStatus = `${summary.totalUnclaimedSlots} unclaimed serving${summary.totalUnclaimedSlots === 1 ? "" : "s"}`;
   } else if (summary.pendingApprovalCount > 0) {
     settleStatus = `${summary.pendingApprovalCount} payment${summary.pendingApprovalCount === 1 ? "" : "s"} pending approval`;
   }
@@ -6606,7 +6658,7 @@ function renderPersonalShareCard(calc) {
       : "";
 
     return `
-      <section class="summary-card" aria-label="Taya collection summary">
+      <section id="personalShareCard" class="summary-card" aria-label="Taya collection summary">
         <div class="summary-card-top">
           <span class="summary-card-label">Left to collect (${escapeHtml(viewerShare.name)})</span>
           <span class="summary-card-pill" data-tone="${pillTone}">${escapeHtml(pillText)}</span>
@@ -6647,7 +6699,7 @@ function renderPersonalShareCard(calc) {
 
   if (viewerShare.isLibre) {
     return `
-      <section class="summary-card" aria-label="Personal share summary">
+      <section id="personalShareCard" class="summary-card" aria-label="Personal share summary">
         <div class="summary-card-top">
           <span class="summary-card-label">${escapeHtml(viewerShare.name)}'s balance</span>
           <span class="summary-card-pill" data-tone="libre">Birthday / Libre</span>
@@ -6680,7 +6732,7 @@ function renderPersonalShareCard(calc) {
   const headlineAmount = isOverpaid ? viewerShare.overpaid : viewerShare.remaining;
 
   return `
-    <section class="summary-card" aria-label="Personal share summary">
+    <section id="personalShareCard" class="summary-card" aria-label="Personal share summary">
       <div class="summary-card-top">
         <span class="summary-card-label">${headlineLabel}</span>
         <span class="summary-card-pill" data-tone="${pillTone}">${escapeHtml(statusMeta.label)}</span>
@@ -7121,6 +7173,10 @@ function renderPaymentLogSection() {
   `;
 }
 
+function shouldPrioritizeClaiming(calc) {
+  return Boolean(calc && !calc.settledReady && calc.totalUnclaimedSlots > 0);
+}
+
 function renderClaimSettleStage(calc) {
   const viewer = getParticipant(state.activeViewerId);
   const viewerName = viewer ? viewer.name : "Member";
@@ -7236,7 +7292,7 @@ function renderClaimSettleStage(calc) {
         `;
 
     return `
-      <li class="claim-item ${isUnclaimed ? "is-unclaimed" : ""}">
+      <li class="claim-item ${isUnclaimed ? "is-unclaimed" : ""}" data-item-id="${escapeHtml(item.id)}">
         <div class="claim-item-top">
           <div class="claim-item-info">
             <div class="claim-item-title-row">
@@ -7446,6 +7502,7 @@ function renderClaimSettleStage(calc) {
     `
     : "";
 
+  const prioritizeClaiming = shouldPrioritizeClaiming(calc);
   const stageHeadingText = isBillDone ? "Receipt Settled" : "Claim &amp; Settle";
   const stageSubcopyHtml = calc.coveredByPromo
     ? "&#8369;0.00 due &middot; Covered by promo/discount."
@@ -7453,7 +7510,9 @@ function renderClaimSettleStage(calc) {
       ? "Everyone&apos;s paid up. Share or start a new bill."
       : live
         ? `Locked to <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> &middot; live sync on.`
-        : `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate &mdash; switch friends above.`;
+        : prioritizeClaiming
+          ? `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate below.`
+          : `Tap what <strong class="subcopy-anchor">${escapeHtml(viewerName)}</strong> ate &mdash; switch friends above.`;
 
   const roundingNoteHtml = calc.roundingSurplus >= 0.01
     ? `<p class="rounding-note">Rounded up +${formatPeso(calc.roundingSurplus)} total (shares ${formatPeso(calc.squadSharesTotal)} vs receipt ${formatPeso(calc.totals.grandTotal)}) so Taya isn&apos;t short.</p>`
@@ -7472,33 +7531,8 @@ function renderClaimSettleStage(calc) {
     `
     : "";
 
-  return `
-    <header class="stage-header">
-      <div class="stage-header-row">
-        <div class="stage-title-stack">
-          <span class="stage-eyebrow">04 &middot; SETTLE</span>
-          <h1 class="stage-heading">${stageHeadingText}</h1>
-        </div>
-        ${headerActionsHtml}
-      </div>
-      <p class="stage-subcopy">${stageSubcopyHtml}</p>
-    </header>
-
-    ${renderPendingTayaHandoffBannerHtml()}
-
-    ${renderPersonalShareCard(calc)}
-
-    ${zeroShareConfirmHtml}
-
-    ${receiptReadyTopHtml}
-
-    ${roundingNoteHtml}
-
-    ${renderWalletsSection()}
-
-    ${renderPendingApprovalsSection()}
-
-    <section class="claim-section" aria-label="Claim receipt items">
+  const claimSectionHtml = `
+    <section class="claim-section ${prioritizeClaiming ? "is-claiming-priority" : ""}" id="claimSection" aria-label="Claim receipt items">
       ${liveGuardBarHtml}
       ${!live ? `
         <div class="identity-strip">
@@ -7517,7 +7551,7 @@ function renderClaimSettleStage(calc) {
       ` : ""}
       <div class="squad-meta-row">
         <span>Items (${state.items.length})</span>
-        <span>${calc.totalUnclaimedSlots === 0 ? "All items claimed" : `Needs ${calc.totalUnclaimedSlots} more`}</span>
+        <span>${calc.totalUnclaimedSlots === 0 ? "All servings claimed" : `${calc.totalUnclaimedSlots} serving${calc.totalUnclaimedSlots === 1 ? "" : "s"} left`}</span>
       </div>
       ${showBulkBar ? `
         <div class="bulk-claim-bar">
@@ -7527,12 +7561,43 @@ function renderClaimSettleStage(calc) {
       ` : ""}
       <ul class="claim-list" id="claimItemsList">${claimItemsHtml}</ul>
     </section>
+  `;
+
+  const settlementBlocksHtml = `
+    ${renderPersonalShareCard(calc)}
+
+    ${zeroShareConfirmHtml}
+
+    ${receiptReadyTopHtml}
+
+    ${roundingNoteHtml}
+
+    ${renderWalletsSection()}
+
+    ${renderPendingApprovalsSection()}
+  `;
+
+  return `
+    <header class="stage-header">
+      <div class="stage-header-row">
+        <div class="stage-title-stack">
+          <span class="stage-eyebrow">04 &middot; SETTLE</span>
+          <h1 class="stage-heading">${stageHeadingText}</h1>
+        </div>
+        ${headerActionsHtml}
+      </div>
+      <p class="stage-subcopy">${stageSubcopyHtml}</p>
+    </header>
+
+    ${renderPendingTayaHandoffBannerHtml()}
+
+    ${prioritizeClaiming ? `${claimSectionHtml}<hr class="receipt-rule">${settlementBlocksHtml}` : `${settlementBlocksHtml}${claimSectionHtml}`}
 
     <hr class="receipt-rule">
 
     ${renderMemberRepaymentSection(calc)}
 
-    <section class="claim-section" aria-label="Squad share breakdown">
+    <section id="squadSharesSection" class="claim-section" aria-label="Squad share breakdown">
       <div class="squad-meta-row">
         <span>Squad shares (Option B)</span>
         <span>${squadHeaderTotalLabel}</span>
@@ -8329,8 +8394,8 @@ function bindClaimSettleEvents() {
     }
 
     if (payMethodSel) {
-      payMethodSel.addEventListener("change", (event) => {
-        payMethodDraft = event.target.value;
+      payMethodSel.addEventListener("change", () => {
+        handlePayMethodSelectChange(payMethodSel);
       });
     }
 
@@ -8392,9 +8457,16 @@ function bindClaimSettleEvents() {
 
 function renderStageContent(calc = null) {
   const mount = document.getElementById("stageContent");
+  const paper = document.getElementById("receiptPaper");
+  const stageEl = paper ? paper.closest(".receipt-stage") : null;
+  const setClaimingPriorityClass = (active) => {
+    if (paper) paper.classList.toggle("is-claiming-priority", active);
+    if (stageEl) stageEl.classList.toggle("is-claiming-priority", active);
+  };
   renderWebViewBanner();
 
   if (pendingJoinLookup) {
+    setClaimingPriorityClass(false);
     document.getElementById("receiptRoomCode").textContent = `#RCV-${pendingJoinLookup.roomCode}`;
     document.getElementById("receiptDate").textContent = formatReceiptDate();
     const footerCode = document.getElementById("receiptFooterCode");
@@ -8410,24 +8482,29 @@ function renderStageContent(calc = null) {
   if (footerCode) footerCode.textContent = `#${state.roomCode}`;
 
   if (state.currentStep === "lobby") {
+    setClaimingPriorityClass(false);
     mount.innerHTML = renderLobbyStage();
     bindLobbyEvents();
     return;
   }
 
   if (state.currentStep === "roulette") {
+    setClaimingPriorityClass(false);
     mount.innerHTML = renderRouletteStage();
     bindRouletteEvents();
     return;
   }
 
   if (state.currentStep === "taya-entry") {
+    setClaimingPriorityClass(false);
     mount.innerHTML = renderTayaEntryStage();
     bindTayaEntryEvents();
     return;
   }
 
-  mount.innerHTML = renderClaimSettleStage(calc || calculateShares(state));
+  const settleCalc = calc || calculateShares(state);
+  setClaimingPriorityClass(shouldPrioritizeClaiming(settleCalc));
+  mount.innerHTML = renderClaimSettleStage(settleCalc);
   bindClaimSettleEvents();
 }
 
@@ -8439,6 +8516,93 @@ function renderChrome(calc = null, options = {}) {
   renderRoleBar(calc);
   renderStamp(Boolean(options.popStamp), calc);
   renderDock(calc);
+}
+
+function findClaimSettleAnchorElement(anchor) {
+  if (!anchor || typeof document === "undefined") return null;
+  if (anchor.itemId) {
+    const items = document.querySelectorAll("#claimItemsList > li[data-item-id]");
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].getAttribute("data-item-id") === anchor.itemId) return items[i];
+    }
+  }
+  return anchor.id ? document.getElementById(anchor.id) : null;
+}
+
+function captureClaimSettleScrollAnchor() {
+  if (typeof window === "undefined" || typeof document === "undefined") return null;
+  if (state.currentStep !== "claiming-settle" || window.scrollY <= 40) return null;
+
+  const anchorIds = [
+    "personalShareCard",
+    "zeroShareConfirmCard",
+    "walletsSection",
+    "pendingApprovalsSection",
+    "repayForm",
+    "squadSharesSection",
+    "paymentLogSection",
+    "claimSection"
+  ];
+  const activeEl = document.activeElement;
+  if (activeEl && typeof activeEl.closest === "function") {
+    const activeItem = activeEl.closest("#claimItemsList > li[data-item-id]");
+    if (activeItem) {
+      return { itemId: activeItem.getAttribute("data-item-id"), beforeTop: activeItem.getBoundingClientRect().top };
+    }
+    for (let i = 0; i < anchorIds.length; i += 1) {
+      const sec = document.getElementById(anchorIds[i]);
+      if (sec && sec.contains(activeEl)) {
+        return { id: anchorIds[i], beforeTop: sec.getBoundingClientRect().top };
+      }
+    }
+  }
+
+  // Anchor to the first block whose TOP edge sits below the fixed role bar and inside
+  // the viewport. Anchoring a block that straddles the top edge is unreliable: its own
+  // height can change (compact claiming styles revert, claim chips wrap), which would
+  // push everything the user is actually looking at downward.
+  const roleBar = document.getElementById("roleBar");
+  const roleBarBottom = roleBar && typeof roleBar.getBoundingClientRect === "function"
+    ? roleBar.getBoundingClientRect().bottom
+    : 60;
+  const focalY = Math.max(0, roleBarBottom) + 8;
+  const viewportH = typeof window.innerHeight === "number" && window.innerHeight > 0 ? window.innerHeight : 667;
+  const candidates = [];
+  document.querySelectorAll("#claimItemsList > li[data-item-id]").forEach((li) => {
+    const rect = li.getBoundingClientRect();
+    candidates.push({ itemId: li.getAttribute("data-item-id"), rect });
+  });
+  anchorIds.forEach((id) => {
+    if (id === "claimSection") return;
+    const el = document.getElementById(id);
+    if (el) candidates.push({ id, rect: el.getBoundingClientRect() });
+  });
+  candidates.sort((a, b) => a.rect.top - b.rect.top);
+
+  const toAnchor = (c) => (c.itemId
+    ? { itemId: c.itemId, beforeTop: c.rect.top }
+    : { id: c.id, beforeTop: c.rect.top });
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (candidates[i].rect.top >= focalY && candidates[i].rect.top < viewportH) {
+      return toAnchor(candidates[i]);
+    }
+  }
+  // Fallback: nothing starts inside the viewport (one tall block fills the screen).
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (candidates[i].rect.bottom > focalY) return toAnchor(candidates[i]);
+  }
+  return null;
+}
+
+function restoreClaimSettleScrollAnchor(anchor) {
+  if (!anchor || typeof window === "undefined") return;
+  const nextEl = findClaimSettleAnchorElement(anchor);
+  if (!nextEl || typeof nextEl.getBoundingClientRect !== "function") return;
+  const delta = nextEl.getBoundingClientRect().top - anchor.beforeTop;
+  if (Number.isFinite(delta) && Math.abs(delta) >= 1) {
+    window.scrollBy(0, delta);
+  }
 }
 
 function render(options = {}) {
@@ -8456,6 +8620,7 @@ function render(options = {}) {
     }
   }
 
+  const scrollAnchor = options.preserveScrollAnchor ? captureClaimSettleScrollAnchor() : null;
   const activeEl = document.activeElement;
   const preservedId = options.focusId ?? (activeEl && activeEl.id ? activeEl.id : null);
   const selStart = !options.focusId && activeEl && typeof activeEl.selectionStart === "number"
@@ -8467,6 +8632,7 @@ function render(options = {}) {
 
   renderChrome(calc, options);
   renderReceiptBody(calc);
+  restoreClaimSettleScrollAnchor(scrollAnchor);
 
   if (preservedId) {
     const restored = document.getElementById(preservedId);

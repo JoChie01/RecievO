@@ -1007,7 +1007,9 @@
     };
   }
 
-  async function subscribeToRoom(roomId, onChange, onStatusChange = null, onEvent = null) {
+  const activeRoomChannels = new Map();
+
+  async function subscribeToRoom(roomId, onChange, onStatusChange = null, onEvent = null, onBroadcast = null) {
     const client = await getClient();
     let debounceTimer = null;
 
@@ -1040,14 +1042,39 @@
       .on("postgres_changes", { event: "*", schema: "public", table: "item_claims", filter: `room_id=eq.${roomId}` }, handleTableEvent("item_claims"))
       .on("postgres_changes", { event: "*", schema: "public", table: "room_wallets", filter: `room_id=eq.${roomId}` }, handleTableEvent("room_wallets"))
       .on("postgres_changes", { event: "*", schema: "public", table: "payments", filter: `room_id=eq.${roomId}` }, handleTableEvent("payments"))
+      .on("broadcast", { event: "roulette_spin" }, (message) => {
+        if (typeof onBroadcast === "function") {
+          onBroadcast(message && typeof message === "object" && "payload" in message ? message.payload : message);
+        }
+      })
       .subscribe((status) => {
         if (typeof onStatusChange === "function") onStatusChange(status);
       });
 
+    activeRoomChannels.set(roomId, channel);
+
     return () => {
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (activeRoomChannels.get(roomId) === channel) {
+        activeRoomChannels.delete(roomId);
+      }
       client.removeChannel(channel);
     };
+  }
+
+  async function broadcastRouletteSpin(roomId, payload) {
+    const channel = activeRoomChannels.get(roomId);
+    if (!channel || typeof channel.send !== "function") return false;
+    try {
+      const res = await channel.send({
+        type: "broadcast",
+        event: "roulette_spin",
+        payload
+      });
+      return res === "ok";
+    } catch {
+      return false;
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -1209,6 +1236,7 @@
     reassignTaya,
     fetchFullRoom,
     subscribeToRoom,
+    broadcastRouletteSpin,
     listSavedWallets,
     savePersonalWallet,
     deletePersonalWallet,

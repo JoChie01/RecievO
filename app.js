@@ -305,8 +305,11 @@ const cloudStorageAdapter = {
   async deleteRoomAndWipe(roomId) {
     return this.client.deleteRoomAndWipeWallets(roomId);
   },
-  async subscribe(roomId, onChange, onStatusChange) {
-    return this.client.subscribeToRoom(roomId, onChange, onStatusChange);
+  async broadcastRouletteSpin(roomId, payload) {
+    return this.client.broadcastRouletteSpin(roomId, payload);
+  },
+  async subscribe(roomId, onChange, onStatusChange, onEvent, onBroadcast) {
+    return this.client.subscribeToRoom(roomId, onChange, onStatusChange, onEvent, onBroadcast);
   },
   async listSavedWallets() {
     return this.client.listSavedWallets();
@@ -1106,8 +1109,12 @@ let renameDraft = "";
 let renameError = "";
 
 // Transient UI state for Stage 2 (Roulette)
+const SPIN_RECONCILE_DELAY_MS = 1200;
 let isSpinning = false;
+let isBroadcastSpin = false;
 let spinTimer = null;
+let spinReconcileTimer = null;
+let spinPendingFreshState = null;
 let tayaRerollUnlocked = false;
 
 // Transient UI state for Stage 3 (Taya Item Entry & In-Place Edit)
@@ -2045,12 +2052,30 @@ function handleRemoveParticipant(participantId) {
    5. Stage 2 Actions: Payment-Safe Taya Roulette
    -------------------------------------------------------------------------- */
 
-function cancelRouletteSpin() {
+function cancelRouletteSpin(options = {}) {
   if (spinTimer) {
     clearTimeout(spinTimer);
     spinTimer = null;
   }
+  if (spinReconcileTimer) {
+    clearTimeout(spinReconcileTimer);
+    spinReconcileTimer = null;
+  }
   isSpinning = false;
+  isBroadcastSpin = false;
+  if (options.discardPendingDb) {
+    spinPendingFreshState = null;
+  } else if (options.discardPendingDb !== false && spinPendingFreshState) {
+    const hadPendingRoomId = spinPendingFreshState.roomId;
+    spinPendingFreshState = null;
+    if (isLiveMode() && state.liveRoomId === hadPendingRoomId) {
+      setTimeout(() => {
+        if (isLiveMode() && state.liveRoomId === hadPendingRoomId && !isSpinning) {
+          refreshLiveRoomSilently();
+        }
+      }, 0);
+    }
+  }
 }
 
 function crownTaya(participantId, silent = false, clearPayments = false) {
@@ -2079,6 +2104,7 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
                 ? "A Libre member cannot be assigned as Taya."
                 : "Could not assign Taya in live room.";
             showToast(msg, "warn");
+            render();
             return;
           }
           if (!silent) {
@@ -2087,7 +2113,10 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
           }
           return refreshLiveRoomSilently(true);
         })
-        .catch((err) => showToast(formatFriendlyError(err, "Could not assign Taya."), "warn"))
+        .catch((err) => {
+          showToast(formatFriendlyError(err, "Could not assign Taya."), "warn");
+          render();
+        })
     );
     return;
   }
@@ -2104,16 +2133,26 @@ function crownTaya(participantId, silent = false, clearPayments = false) {
 function updateDrumVisual(candidate, caption, isCrowned = false) {
   const windowEl = document.getElementById("drumWindow");
   const candidateEl = document.getElementById("drumCandidate");
-  const avatarEl = document.getElementById("drumAvatar");
+  let avatarEl = document.getElementById("drumAvatar");
   const nameEl = document.getElementById("drumName");
   const captionEl = document.getElementById("drumCaption");
   const dockStatusEl = document.getElementById("dockStatus");
 
-  if (!windowEl || !candidateEl || !avatarEl || !nameEl || !captionEl) return;
+  if (!windowEl || !candidateEl || !nameEl || !captionEl) return;
+
+  if (!avatarEl && typeof document.createElement === "function" && typeof candidateEl.insertBefore === "function") {
+    avatarEl = document.createElement("span");
+    avatarEl.className = "avatar-chip";
+    avatarEl.id = "drumAvatar";
+    avatarEl.setAttribute("aria-hidden", "true");
+    candidateEl.insertBefore(avatarEl, nameEl);
+  }
 
   windowEl.classList.toggle("is-crowned", isCrowned);
-  avatarEl.textContent = getInitials(candidate.name);
-  avatarEl.dataset.variant = isCrowned ? "taya" : "default";
+  if (avatarEl) {
+    avatarEl.textContent = getInitials(candidate.name);
+    avatarEl.dataset.variant = isCrowned ? "taya" : "default";
+  }
   nameEl.textContent = candidate.name;
   captionEl.textContent = caption;
 
@@ -2122,8 +2161,164 @@ function updateDrumVisual(candidate, caption, isCrowned = false) {
   candidateEl.classList.add("is-ticking");
 
   if (dockStatusEl) {
-    dockStatusEl.textContent = `Spinning... ${candidate.name}`;
+    dockStatusEl.textContent = isCrowned ? `${candidate.name} is Taya` : `Spinning... ${candidate.name}`;
   }
+}
+
+function computeRouletteSpinPlan(payers, winnerId, startIdx = 0) {
+  if (!Array.isArray(payers) || payers.length < 2) return null;
+  const winnerIndex = payers.findIndex((p) => p && p.id === winnerId);
+  if (winnerIndex === -1) return null;
+  const safeStart = Number.isInteger(startIdx) && startIdx >= 0 && startIdx < payers.length ? startIdx : 0;
+  const fullLoops = payers.length <= 3 ? 5 : 4;
+  const offsetToWinner = (winnerIndex - safeStart + payers.length) % payers.length;
+  const totalSteps = fullLoops * payers.length + (offsetToWinner === 0 ? payers.length : offsetToWinner);
+  let estimatedDurationMs = 0;
+  for (let s = 1; s < totalSteps; s += 1) {
+    estimatedDurationMs += Math.round(48 + Math.pow(s / totalSteps, 2.75) * 310);
+  }
+  return { winnerIndex, winner: payers[winnerIndex], startIdx: safeStart, totalSteps, estimatedDurationMs };
+}
+
+function resolveBroadcastRouletteSpin(payload, session = state) {
+  if (!session || !isLiveMode(session) || pendingJoinLookup) return null;
+  if (isLiveHost(session)) return null;
+  if (session.currentStep !== "roulette") return null;
+  if (!payload || typeof payload !== "object") return null;
+
+  const winnerId = typeof payload.winnerId === "string" ? payload.winnerId.trim() : "";
+  if (!winnerId || !Array.isArray(payload.payerIds) || payload.payerIds.length < 2) return null;
+
+  const participants = Array.isArray(session.participants) ? session.participants : [];
+  const byId = new Map(participants.map((p) => [p.id, p]));
+  const seen = new Set();
+  const orderedPayers = [];
+  for (const rawId of payload.payerIds) {
+    if (typeof rawId !== "string" || !rawId || seen.has(rawId)) return null;
+    const member = byId.get(rawId);
+    if (!member || member.isLibre) return null;
+    seen.add(rawId);
+    orderedPayers.push(member);
+  }
+
+  const winner = byId.get(winnerId);
+  if (!winner || winner.isLibre || !seen.has(winnerId)) return null;
+
+  const fallbackStart = Math.max(0, orderedPayers.findIndex((p) => p.id === session.tayaId));
+  const requestedStart = Number.isInteger(payload.startIndex) && payload.startIndex >= 0 && payload.startIndex < orderedPayers.length
+    ? payload.startIndex
+    : fallbackStart;
+
+  const plan = computeRouletteSpinPlan(orderedPayers, winnerId, requestedStart);
+  if (!plan) return null;
+  return { orderedPayers, plan };
+}
+
+function scheduleSpinReconcile(delayMs = SPIN_RECONCILE_DELAY_MS) {
+  if (spinReconcileTimer) {
+    clearTimeout(spinReconcileTimer);
+    spinReconcileTimer = null;
+  }
+  const roomIdAtStart = state.liveRoomId;
+  spinReconcileTimer = setTimeout(() => {
+    spinReconcileTimer = null;
+    if (isLiveMode() && state.liveRoomId === roomIdAtStart && !isSpinning) {
+      refreshLiveRoomSilently(true);
+    }
+  }, delayMs);
+}
+
+function applyDeferredSpinDbUpdate() {
+  const pending = spinPendingFreshState;
+  spinPendingFreshState = null;
+  if (!pending || !isLiveMode() || state.liveRoomId !== pending.roomId) return false;
+
+  const prevLocal = state.currentStep;
+  const prevRoom = lastSyncedRoomStep || state.roomStep || prevLocal;
+  const nav = resolveLiveRoomStepTransition({
+    previousLocalStep: prevLocal,
+    previousRoomStep: prevRoom,
+    freshSession: pending.fresh,
+    rawRoomStep: pending.fresh.roomStep || pending.fresh.currentStep
+  });
+  lastSyncedRoomStep = nav.effectiveRoomStep;
+  pending.fresh.roomStep = nav.effectiveRoomStep;
+  pending.fresh.currentStep = nav.nextLocalStep;
+  state = normalize(pending.fresh);
+  if (state.tayaId && state.currentStep === "roulette") {
+    SoundFX.playWinChime();
+  }
+  render({ popStamp: true, ...(pending.renderOpts || {}) });
+  const invDlg = typeof document !== "undefined" ? document.getElementById("inviteDialog") : null;
+  if (invDlg && invDlg.open) renderInviteDialogBody();
+  const sqDlg = typeof document !== "undefined" ? document.getElementById("squadDialog") : null;
+  if (sqDlg && sqDlg.open && !renamingParticipantId) renderSquadDialogBody();
+  return true;
+}
+
+function handleIncomingRouletteSpinBroadcast(payload) {
+  const resolved = resolveBroadcastRouletteSpin(payload, state);
+  if (!resolved) return false;
+
+  const { orderedPayers, plan } = resolved;
+  const preSpinTayaId = state.tayaId;
+
+  if (prefersReducedMotion()) {
+    cancelRouletteSpin({ discardPendingDb: false });
+    const applied = applyDeferredSpinDbUpdate();
+    if (!applied) {
+      updateDrumVisual(plan.winner, "CROWNED TAYA", true);
+      scheduleSpinReconcile(plan.estimatedDurationMs + SPIN_RECONCILE_DELAY_MS);
+    } else if (state.tayaId === preSpinTayaId && state.tayaId !== plan.winner.id) {
+      scheduleSpinReconcile(plan.estimatedDurationMs + SPIN_RECONCILE_DELAY_MS);
+    }
+    return true;
+  }
+
+  cancelRouletteSpin({ discardPendingDb: true });
+  isSpinning = true;
+  isBroadcastSpin = true;
+  renderDock();
+
+  let step = 0;
+
+  const tick = () => {
+    if (!isSpinning || !isBroadcastSpin || state.currentStep !== "roulette") {
+      cancelRouletteSpin();
+      return;
+    }
+
+    step += 1;
+    const currentIdx = (plan.startIdx + step) % orderedPayers.length;
+    const candidate = orderedPayers[currentIdx];
+    const progress = step / plan.totalSteps;
+    const isFinal = step >= plan.totalSteps;
+
+    updateDrumVisual(candidate, isFinal ? "CROWNED TAYA" : "ROLLING...", isFinal);
+    if (!isFinal) {
+      SoundFX.playRouletteTick(progress);
+    }
+
+    if (isFinal) {
+      isSpinning = false;
+      isBroadcastSpin = false;
+      spinTimer = null;
+      const applied = applyDeferredSpinDbUpdate();
+      if (!applied) {
+        renderDock();
+        scheduleSpinReconcile(SPIN_RECONCILE_DELAY_MS);
+      } else if (state.tayaId === preSpinTayaId && state.tayaId !== plan.winner.id) {
+        scheduleSpinReconcile(SPIN_RECONCILE_DELAY_MS);
+      }
+      return;
+    }
+
+    const delayMs = Math.round(48 + Math.pow(progress, 2.75) * 310);
+    spinTimer = setTimeout(tick, delayMs);
+  };
+
+  tick();
+  return true;
 }
 
 function runRouletteSpin(clearPayments = false) {
@@ -2135,10 +2330,23 @@ function runRouletteSpin(clearPayments = false) {
     return;
   }
 
-  cancelRouletteSpin();
+  cancelRouletteSpin({ discardPendingDb: true });
 
   const winnerIndex = Math.floor(Math.random() * payers.length);
   const winner = payers[winnerIndex];
+  const startIdx = Math.max(0, payers.findIndex((p) => p.id === state.tayaId));
+  const plan = computeRouletteSpinPlan(payers, winner.id, startIdx);
+  if (!plan) return;
+
+  if (isLiveMode() && isLiveHost() && !isLiveWriteBlocked()) {
+    Promise.resolve(
+      SessionStore.adapters.cloud.broadcastRouletteSpin(state.liveRoomId, {
+        winnerId: winner.id,
+        payerIds: payers.map((p) => p.id),
+        startIndex: plan.startIdx
+      })
+    ).catch(() => {});
+  }
 
   if (prefersReducedMotion()) {
     crownTaya(winner.id, false, clearPayments);
@@ -2146,6 +2354,7 @@ function runRouletteSpin(clearPayments = false) {
   }
 
   isSpinning = true;
+  isBroadcastSpin = false;
   renderDock();
 
   const spinBtn = document.getElementById("spinDrumBtn");
@@ -2157,11 +2366,6 @@ function runRouletteSpin(clearPayments = false) {
     btn.disabled = true;
   });
 
-  const startIdx = Math.max(0, payers.findIndex((p) => p.id === state.tayaId));
-  const fullLoops = payers.length <= 3 ? 5 : 4;
-  const offsetToWinner = (winnerIndex - startIdx + payers.length) % payers.length;
-  const totalSteps = fullLoops * payers.length + (offsetToWinner === 0 ? payers.length : offsetToWinner);
-
   let step = 0;
 
   const tick = () => {
@@ -2171,10 +2375,10 @@ function runRouletteSpin(clearPayments = false) {
     }
 
     step += 1;
-    const currentIdx = (startIdx + step) % payers.length;
+    const currentIdx = (plan.startIdx + step) % payers.length;
     const candidate = payers[currentIdx];
-    const progress = step / totalSteps;
-    const isFinal = step >= totalSteps;
+    const progress = step / plan.totalSteps;
+    const isFinal = step >= plan.totalSteps;
 
     updateDrumVisual(candidate, isFinal ? "CROWNED TAYA" : "ROLLING...", isFinal);
     if (!isFinal) {
@@ -2183,7 +2387,9 @@ function runRouletteSpin(clearPayments = false) {
 
     if (isFinal) {
       isSpinning = false;
+      isBroadcastSpin = false;
       spinTimer = null;
+      spinPendingFreshState = null;
       crownTaya(winner.id, false, clearPayments);
       return;
     }
@@ -4371,6 +4577,12 @@ async function subscribeCurrentLiveRoom(roomId) {
           }
         }, 3000);
       }
+    },
+    null,
+    (payload) => {
+      if (isLiveMode() && state.liveRoomId === roomId) {
+        handleIncomingRouletteSpinBroadcast(payload);
+      }
     }
   );
 }
@@ -4392,7 +4604,7 @@ function leaveLiveRoomToPassAround(toastMessage = "Switched back to offline Pass
   pendingAutoAdvanceStep = null;
   closeDialogById("inviteDialog");
   closeDialogById("billsDialog");
-  cancelRouletteSpin();
+  cancelRouletteSpin({ discardPendingDb: true });
   cleanupActiveTear();
   clearItemEditing(false);
   closeWalletForm();
@@ -4505,20 +4717,24 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       liveRefreshQueued = true;
       return;
     }
+    if (spinReconcileTimer) {
+      clearTimeout(spinReconcileTimer);
+      spinReconcileTimer = null;
+    }
     const nav = resolveLiveRoomStepTransition({
       previousLocalStep,
       previousRoomStep,
       freshSession: fresh,
       rawRoomStep: fresh.roomStep || fresh.currentStep
     });
-    lastSyncedRoomStep = nav.effectiveRoomStep;
-    fresh.roomStep = nav.effectiveRoomStep;
 
     const activeEl = document.activeElement;
     const isTypingInForm = isFormInputElement(activeEl);
 
     if (nav.forcedFallbackFrom) {
-      cancelRouletteSpin();
+      cancelRouletteSpin({ discardPendingDb: true });
+      lastSyncedRoomStep = nav.effectiveRoomStep;
+      fresh.roomStep = nav.effectiveRoomStep;
       fresh.currentStep = nav.nextLocalStep;
       pendingAutoAdvanceStep = null;
       liveRenderDeferred = false;
@@ -4530,7 +4746,20 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
         window.scrollTo({ top: 0, behavior: "auto" });
       }
+    } else if (isSpinning && state.currentStep === "roulette") {
+      spinPendingFreshState = {
+        roomId: targetRoomId,
+        fresh,
+        popStamp: Boolean(popStamp),
+        renderOpts
+      };
+      if (liveConnectionStatus !== "connected") {
+        liveConnectionStatus = "connected";
+      }
+      return;
     } else if (isTypingInForm && !renderOpts.focusId) {
+      lastSyncedRoomStep = nav.effectiveRoomStep;
+      fresh.roomStep = nav.effectiveRoomStep;
       fresh.currentStep = previousLocalStep;
       if (nav.autoMovedToRoulette) {
         pendingAutoAdvanceStep = "roulette";
@@ -4541,6 +4770,8 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       deferLiveRenderUntilBlur(activeEl, popStamp);
       renderChrome(state.currentStep === "claiming-settle" ? calculateShares(state) : null, { popStamp });
     } else {
+      lastSyncedRoomStep = nav.effectiveRoomStep;
+      fresh.roomStep = nav.effectiveRoomStep;
       fresh.currentStep = nav.nextLocalStep;
       pendingAutoAdvanceStep = null;
       liveRenderDeferred = false;
@@ -4548,7 +4779,7 @@ async function refreshLiveRoomSilently(popStamp = false, renderOpts = {}) {
       deferredBlurTarget = null;
       state = normalize(fresh);
       if (nav.autoMovedToRoulette) {
-        cancelRouletteSpin();
+        cancelRouletteSpin({ discardPendingDb: true });
         showToast("Time to pick the Taya!");
         render({ popStamp: true, ...renderOpts });
         if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
@@ -4622,6 +4853,7 @@ async function enterLiveRoom(roomId, options = {}) {
   liveDeferredPopStamp = false;
   deferredBlurTarget = null;
   pendingAutoAdvanceStep = null;
+  cancelRouletteSpin({ discardPendingDb: true });
 
   const liveState = await SessionStore.adapters.cloud.fetchRoom(roomId);
   const validRoomStep = clampStageToValid(liveState, liveState.roomStep || liveState.currentStep);

@@ -332,6 +332,8 @@ def check_static_and_security() -> int:
     expect("Not picked yet" in app, "app.js must show 'Not picked yet' for non-Hosts before Taya is picked")
     expect("is the Taya." in app, "app.js must show '[name] is the Taya.' for non-Hosts after Taya is picked")
     expect("autoMovedToSettle" not in app and "autoMovedToRoulette" in app, "app.js must auto-move only on Roulette with empty tayaId, never Claim & Settle")
+    expect("broadcastRouletteSpin" in supa and "broadcastRouletteSpin" in app and '"roulette_spin"' in supa, "Live Mode Roulette spin broadcast must use existing Realtime channel")
+    expect('const CACHE_NAME = "receivo-shell-v2-26";' in sw, "sw.js CACHE_NAME must be bumped to receivo-shell-v2-26")
     expect("Only the Host can spin Roulette in Live mode." in app, "app.js must enforce Host-only Roulette spin message")
     expect("Only the Host can pick Taya in Live mode." in app, "app.js must enforce Host-only direct-pick Taya message")
 
@@ -406,7 +408,7 @@ def run_js_suite(runtime_kind: str, runtime_bin: str) -> int:
     helper_block = app_src[app_src.index("function escapeHtml(") : app_src.index("function getParticipant(")]
     strip_block = app_src[app_src.index("function stripLiveMetadataForOffline(") : app_src.index("function resetLiveRuntimeState(")]
     taya_lock_block = app_src[app_src.index("function hasActivePayments(") : app_src.index("function requestRouletteSpin(")]
-    crown_taya_block = app_src[app_src.index("function crownTaya(") : app_src.index("function updateDrumVisual(")]
+    roulette_engine_block = app_src[app_src.index("function cancelRouletteSpin(") : app_src.index("function hasActivePayments(")]
     roulette_actions_block = app_src[app_src.index("function requestRouletteSpin(") : app_src.index("/* --------------------------------------------------------------------------\n   6. Stage 3 Actions:")]
     totals_ledger_block = app_src[app_src.index("function renderTotalsLedgerHtml(") : app_src.index("function updateEncodeTotalsUI(")]
     roulette_render_block = app_src[app_src.index("function renderRouletteStage(") : app_src.index("function renderPendingTayaHandoffBannerHtml(")]
@@ -541,6 +543,10 @@ var SessionStore = {{
       reassignTaya: function(roomId, participantId, clearPayments) {{
         testReassignTayaCalls.push({{ roomId: roomId, participantId: participantId, clearPayments: Boolean(clearPayments) }});
         return Promise.resolve({{ ok: true }});
+      }},
+      broadcastRouletteSpin: function(roomId, payload) {{
+        testBroadcastSpinCalls.push({{ roomId: roomId, payload: payload }});
+        return Promise.resolve(true);
       }}
     }},
     local: {{ load: function() {{ return createBlankSession(); }} }}
@@ -577,13 +583,18 @@ var payMethodDraft = "GCash";
 var payRefDraft = "";
 var payFormError = "";
 var isSummaryCopiedStamp = false;
+var SPIN_RECONCILE_DELAY_MS = 1200;
 var isSpinning = false;
+var isBroadcastSpin = false;
+var spinTimer = null;
+var spinReconcileTimer = null;
+var spinPendingFreshState = null;
 var liveRenderDeferred = false;
 var liveDeferredPopStamp = false;
 var deferredBlurTarget = null;
 var testRenderSpy = null;
 var testToasts = [];
-var testRouletteSpinCalls = [];
+var testBroadcastSpinCalls = [];
 var testReassignTayaCalls = [];
 var SoundFX = {{ playWinChime: function() {{}}, playClick: function() {{}}, playRouletteTick: function() {{}} }};
 var editingItemId = null;
@@ -595,22 +606,22 @@ var serviceValidationNote = "";
 var flatFeeValidationNote = "";
 var discountValidationNote = "";
 var quickEqualDraft = "";
-function runRouletteSpin(clearPayments) {{ testRouletteSpinCalls.push({{ clearPayments: Boolean(clearPayments) }}); }}
+var testReducedMotion = true;
 function confirmTap(_key, _msg, onConfirm) {{ if (typeof onConfirm === "function") onConfirm(); }}
 function render(opts) {{ if (typeof testRenderSpy === "function") testRenderSpy(opts); }}
+function renderDock() {{}}
 function renderChrome() {{}}
 function renderInviteDialogBody() {{}}
 function renderSquadDialogBody() {{}}
 function unsubscribeLiveRoom() {{}}
 function leaveLiveRoomToPassAround() {{}}
 function transitionToStage(stage) {{ state.currentStep = stage; render(); }}
-function cancelRouletteSpin() {{ isSpinning = false; }}
 function showToast(msg, tone) {{ testToasts.push({{ msg: msg, tone: tone || "info" }}); }}
 function getDefaultPayMethodForWallet() {{ return "GCash"; }}
 function canUseNativeShare() {{ return false; }}
-function prefersReducedMotion() {{ return true; }}
+function prefersReducedMotion() {{ return testReducedMotion; }}
 {settle_helpers_block}
-{crown_taya_block}
+{roulette_engine_block}
 {roulette_actions_block}
 {totals_ledger_block}
 {schedule_sync_block}
@@ -2044,10 +2055,11 @@ asyncTests.push(["U33 Live Mode Roulette is Host-only: non-Host Taya sees member
 
     // 2. Non-Host Taya attempting spin, direct-pick, or crownTaya directly is blocked with Host-only messages
     testToasts = [];
-    testRouletteSpinCalls = [];
+    testBroadcastSpinCalls = [];
     testReassignTayaCalls = [];
     requestRouletteSpin();
-    eq(testRouletteSpinCalls.length, 0, "requestRouletteSpin must not spin for non-Host Taya");
+    eq(testBroadcastSpinCalls.length, 0, "requestRouletteSpin must not broadcast or spin for non-Host Taya");
+    eq(isSpinning, false);
     eq(testToasts[testToasts.length - 1].msg, "Only the Host can spin Roulette in Live mode.");
 
     requestDirectPickTaya("p1");
@@ -2127,14 +2139,17 @@ asyncTests.push(["U33 Live Mode Roulette is Host-only: non-Host Taya sees member
     ok(hostCrownedHtml.includes('id="directPickGrid"') && hostCrownedHtml.includes('data-action="direct-pick"'), "Host sees direct-pick controls");
     ok(hostCrownedHtml.includes("Spin or tap who fronted the bill."));
 
-    testRouletteSpinCalls = [];
+    testBroadcastSpinCalls = [];
     testReassignTayaCalls = [];
     requestRouletteSpin();
-    eq(testRouletteSpinCalls.length, 1, "Host can spin Roulette");
+    await flushMicrotasks();
+    eq(testBroadcastSpinCalls.length, 1, "Host spin broadcasts winner and payer order");
+    eq(testReassignTayaCalls.length, 1, "Host spin assigns Taya (reduced motion in U33)");
     requestDirectPickTaya("p3");
     await flushMicrotasks();
-    eq(testReassignTayaCalls.length, 1, "Host can direct-pick Taya");
-    eq(testReassignTayaCalls[0].participantId, "p3");
+    eq(testBroadcastSpinCalls.length, 1, "Direct pick sends no spin broadcast");
+    eq(testReassignTayaCalls.length, 2, "Host can direct-pick Taya");
+    eq(testReassignTayaCalls[1].participantId, "p3");
 
     state = makeLiveRoulette({{ myParticipantId: "p1", activeViewerId: "p1", tayaId: null, tayaUid: null, currentStep: "roulette", roomStep: "roulette" }});
     var hostUncrownedHtml = renderRouletteStage();
@@ -2180,8 +2195,9 @@ asyncTests.push(["U33 Live Mode Roulette is Host-only: non-Host Taya sees member
     liveRefreshInFlight = false;
     liveRefreshQueued = false;
     testToasts = [];
-    testRouletteSpinCalls = [];
+    testBroadcastSpinCalls = [];
     testReassignTayaCalls = [];
+    cancelRouletteSpin({{ discardPendingDb: true }});
   }}
 }}]);
 var mockState = {{
@@ -2192,7 +2208,9 @@ var mockState = {{
   signedOut: false,
   activeUid: "u1",
   missingZeroShareColumn: false,
-  liveDb: null
+  liveDb: null,
+  channels: [],
+  removedChannels: []
 }};
 
 function makeTableChain(table) {{
@@ -2258,6 +2276,39 @@ window.supabase = {{
         signOut: function() {{ mockState.signedOut = true; return Promise.resolve({{ error: null }}); }}
       }},
       from: makeTableChain,
+      channel: function(topic) {{
+        var ch = {{
+          topic: topic,
+          handlers: [],
+          sent: [],
+          statusCb: null,
+          on: function(type, filter, cb) {{
+            ch.handlers.push({{ type: type, filter: filter, cb: cb }});
+            return ch;
+          }},
+          subscribe: function(cb) {{
+            ch.statusCb = cb || null;
+            if (typeof cb === "function") cb("SUBSCRIBED");
+            return ch;
+          }},
+          send: function(msg) {{
+            ch.sent.push(msg);
+            return Promise.resolve("ok");
+          }},
+          emitBroadcast: function(eventName, payload) {{
+            ch.handlers.forEach(function(h) {{
+              if (h.type === "broadcast" && h.filter && h.filter.event === eventName) {{
+                h.cb({{ type: "broadcast", event: eventName, payload: payload }});
+              }}
+            }});
+          }}
+        }};
+        mockState.channels.push(ch);
+        return ch;
+      }},
+      removeChannel: function(ch) {{
+        mockState.removedChannels.push(ch);
+      }},
       storage: {{
         from: function() {{
           return {{
@@ -3113,6 +3164,409 @@ asyncTests.push(["F12 Live navigation race guard prevents stale fetchRoom replie
     pendingStepWrites = 0;
     liveRenderDeferred = false;
     pendingAutoAdvanceStep = null;
+  }}
+}}]);
+
+asyncTests.push(["F13 Live Mode Roulette spin broadcast: existing channel, member animation, mid-spin DB deferral, failure/miss reconciliation, screen/ID/reduced-motion guards, direct pick & offline", async () => {{
+  var prevState = state;
+  var prevAuth = authUser;
+  var prevConn = liveConnectionStatus;
+  var prevDoc = globalThis.document;
+  var prevSpy = testRenderSpy;
+  var prevFetchRoom = SessionStore.adapters.cloud.fetchRoom;
+  var prevReassign = SessionStore.adapters.cloud.reassignTaya;
+  var prevBroadcast = SessionStore.adapters.cloud.broadcastRouletteSpin;
+  var prevReduced = testReducedMotion;
+  var prevSetTimeout = globalThis.setTimeout;
+  var prevClearTimeout = globalThis.clearTimeout;
+  var prevLastRoomStep = lastSyncedRoomStep;
+  var prevPending = pendingJoinLookup;
+
+  // Deterministic manual timer queue for testing drum ticks & reconcile timers
+  var nextTimerId = 1;
+  var timers = new Map();
+  var fakeSetTimeout = function(fn, ms) {{
+    var id = nextTimerId++;
+    timers.set(id, {{ id: id, fn: fn, ms: ms || 0 }});
+    return id;
+  }};
+  var fakeClearTimeout = function(id) {{
+    timers.delete(id);
+  }};
+  var runNextTimer = function() {{
+    var first = timers.values().next().value;
+    if (!first) return false;
+    timers.delete(first.id);
+    first.fn();
+    return true;
+  }};
+  var flushAllTimers = function(maxSteps) {{
+    var count = 0;
+    var cap = maxSteps || 200;
+    while (timers.size > 0 && count < cap) {{
+      runNextTimer();
+      count += 1;
+    }}
+    return count;
+  }};
+
+  // Minimal drum DOM mock (initially without #drumAvatar, matching non-Host 'Not picked yet' state)
+  var makeDrumDom = function() {{
+    var makeEl = function(id, text) {{
+      var classes = new Set();
+      return {{
+        id: id,
+        textContent: text || "",
+        dataset: {{}},
+        disabled: false,
+        offsetWidth: 100,
+        children: [],
+        attrs: {{}},
+        setAttribute: function(k, v) {{ this.attrs[k] = v; }},
+        insertBefore: function(node) {{ this.children.unshift(node); domMap[node.id] = node; return node; }},
+        classList: {{
+          add: function(c) {{ classes.add(c); }},
+          remove: function(c) {{ classes.delete(c); }},
+          toggle: function(c, on) {{ if (on) classes.add(c); else classes.delete(c); }},
+          contains: function(c) {{ return classes.has(c); }}
+        }}
+      }};
+    }};
+    var domMap = {{
+      drumWindow: makeEl("drumWindow", ""),
+      drumCandidate: makeEl("drumCandidate", ""),
+      drumName: makeEl("drumName", "Not picked yet"),
+      drumCaption: makeEl("drumCaption", "3 ELIGIBLE PAYERS \u00B7 READY"),
+      dockStatus: makeEl("dockStatus", "Waiting for Host to spin")
+    }};
+    return {{
+      map: domMap,
+      doc: {{
+        activeElement: null,
+        getElementById: function(id) {{ return domMap[id] || null; }},
+        querySelectorAll: function() {{ return []; }},
+        createElement: function() {{ return makeEl("", ""); }}
+      }}
+    }};
+  }};
+
+  var makeRoomState = function(overrides) {{
+    return Object.assign(makeSession({{
+      sessionMode: "cloud-room",
+      liveRoomId: "r_spin_1",
+      rawRoomCode: "SPN123",
+      roomCode: "RCV-SPN123",
+      hostUid: "u_host",
+      tayaUid: null,
+      tayaId: null,
+      myParticipantId: "p2",
+      activeViewerId: "p2",
+      currentStep: "roulette",
+      roomStep: "roulette",
+      participants: [
+        {{ id: "p1", name: "Alex", isLibre: false, userId: "u_host" }},
+        {{ id: "p2", name: "Sam", isLibre: false, userId: "u_mem2" }},
+        {{ id: "p3", name: "Ben", isLibre: false, userId: "u_mem3" }},
+        {{ id: "p4", name: "Cara", isLibre: true, userId: "u_mem4" }}
+      ],
+      items: [],
+      payments: []
+    }}), overrides || {{}});
+  }};
+
+  try {{
+    liveConnectionStatus = "connected";
+    pendingJoinLookup = null;
+
+    // 1. Existing room Realtime channel carries roulette_spin broadcast (no extra channel, no DB migration)
+    mockState.channels = [];
+    mockState.removedChannels = [];
+    var receivedBroadcasts = [];
+    var unsub = await window.ReceivoCloud.subscribeToRoom(
+      "r_spin_1",
+      function() {{}},
+      function() {{}},
+      null,
+      function(payload) {{ receivedBroadcasts.push(payload); }}
+    );
+    eq(mockState.channels.length, 1, "uses single existing room channel");
+    eq(mockState.channels[0].topic, "receivo-room-r_spin_1");
+    ok(
+      mockState.channels[0].handlers.some(function(h) {{ return h.type === "broadcast" && h.filter && h.filter.event === "roulette_spin"; }}),
+      "existing channel listens for roulette_spin broadcast"
+    );
+    var sentOk = await window.ReceivoCloud.broadcastRouletteSpin("r_spin_1", {{ winnerId: "p2", payerIds: ["p1", "p2", "p3"], startIndex: 0 }});
+    eq(sentOk, true, "broadcastRouletteSpin sends over existing room channel");
+    eq(mockState.channels[0].sent.length, 1);
+    eq(mockState.channels[0].sent[0].type, "broadcast");
+    eq(mockState.channels[0].sent[0].event, "roulette_spin");
+    eq(mockState.channels[0].sent[0].payload.winnerId, "p2");
+    eq(mockState.channels[0].sent[0].payload.payerIds.join(","), "p1,p2,p3");
+
+    mockState.channels[0].emitBroadcast("roulette_spin", {{ winnerId: "p3", payerIds: ["p1", "p2", "p3"], startIndex: 0 }});
+    eq(receivedBroadcasts.length, 1, "onBroadcast callback receives unwrapped payload");
+    eq(receivedBroadcasts[0].winnerId, "p3");
+
+    unsub();
+    eq(mockState.removedChannels.length, 1);
+    eq(await window.ReceivoCloud.broadcastRouletteSpin("r_spin_1", {{ winnerId: "p2", payerIds: ["p1", "p2"] }}), false, "closed channel cannot broadcast");
+
+    // Switch to deterministic timers for animation & reconciliation tests
+    globalThis.setTimeout = fakeSetTimeout;
+    globalThis.clearTimeout = fakeClearTimeout;
+
+    // 2. Host starts spin: sends winnerId + payerIds (excluding Libre) and writes Taya only when animation finishes
+    var domHost = makeDrumDom();
+    globalThis.document = domHost.doc;
+    testReducedMotion = false;
+    authUser = {{ id: "u_host", is_anonymous: false }};
+    state = makeRoomState({{ myParticipantId: "p1", activeViewerId: "p1" }});
+    lastSyncedRoomStep = "roulette";
+    var broadcastSent = [];
+    var reassignCalls = [];
+    var renderCalls = [];
+    testRenderSpy = function(opts) {{ renderCalls.push(opts || {{}}); }};
+    SessionStore.adapters.cloud.broadcastRouletteSpin = function(roomId, payload) {{
+      broadcastSent.push({{ roomId: roomId, payload: payload }});
+      return Promise.resolve(true);
+    }};
+    SessionStore.adapters.cloud.reassignTaya = function(roomId, pid, clearPay) {{
+      reassignCalls.push({{ roomId: roomId, participantId: pid, clearPayments: clearPay }});
+      return Promise.resolve({{ ok: true }});
+    }};
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      return Promise.resolve(makeRoomState({{ tayaId: reassignCalls[0] ? reassignCalls[0].participantId : null }}));
+    }};
+
+    requestRouletteSpin();
+    eq(broadcastSent.length, 1, "Host immediately broadcasts spin when starting");
+    eq(broadcastSent[0].roomId, "r_spin_1");
+    eq(broadcastSent[0].payload.payerIds.join(","), "p1,p2,p3", "payer order excludes Libre participant p4");
+    ok(broadcastSent[0].payload.payerIds.includes(broadcastSent[0].payload.winnerId), "winnerId is in payerIds");
+    eq(isSpinning, true, "Host drum is animating");
+    eq(reassignCalls.length, 0, "Host has not written Taya before drum ends");
+
+    var flushMicrotasks = async function() {{
+      for (var m = 0; m < 10; m += 1) await Promise.resolve();
+    }};
+    var hostTicks = flushAllTimers();
+    ok(hostTicks >= 10, "Host played full drum animation ticks");
+    eq(isSpinning, false);
+    await flushMicrotasks();
+    eq(reassignCalls.length, 1, "Host saves winner to DB when drum ends");
+    eq(reassignCalls[0].participantId, broadcastSent[0].payload.winnerId);
+
+    // 3. Direct pick has NO animation and sends NO broadcast
+    broadcastSent = [];
+    reassignCalls = [];
+    timers.clear();
+    var directTarget = state.tayaId === "p3" ? "p1" : "p3";
+    requestDirectPickTaya(directTarget);
+    eq(isSpinning, false, "direct pick does not spin");
+    eq(timers.size, 0, "direct pick schedules no animation timer");
+    eq(broadcastSent.length, 0, "direct pick sends no broadcast");
+    await flushMicrotasks();
+    eq(reassignCalls.length, 1, "direct pick writes Taya immediately");
+    eq(reassignCalls[0].participantId, directTarget);
+
+    // 4. Member on Roulette plays display-only animation in Host's payer order, NEVER writes Taya,
+    //    and mid-spin DB update does NOT cut animation short — shows saved DB result when it ends
+    var domMem = makeDrumDom();
+    globalThis.document = domMem.doc;
+    authUser = {{ id: "u_mem2", is_anonymous: true }};
+    state = makeRoomState({{ tayaId: null, myParticipantId: "p2", activeViewerId: "p2" }});
+    lastSyncedRoomStep = "roulette";
+    reassignCalls = [];
+    renderCalls = [];
+    timers.clear();
+
+    var started = handleIncomingRouletteSpinBroadcast({{
+      winnerId: "p2",
+      payerIds: ["p3", "p1", "p2"],
+      startIndex: 0
+    }});
+    eq(started, true, "member accepts valid broadcast on Roulette");
+    eq(isSpinning, true);
+    eq(isBroadcastSpin, true);
+    eq(domMem.map.drumName.textContent, "Alex", "tick 1 follows broadcasted payer order [p3, p1, p2] from index 0 -> index 1 (Alex)");
+    ok(Boolean(domMem.map.drumAvatar), "dynamically creates #drumAvatar from Not picked yet placeholder");
+    eq(reassignCalls.length, 0, "member NEVER writes Taya");
+    eq(state.tayaId, null, "member does NOT mutate state.tayaId during spin");
+
+    // Advance 3 ticks mid-spin, then deliver an authoritative DB update (with p3 to verify DB wins over broadcast!)
+    runNextTimer();
+    eq(domMem.map.drumName.textContent, "Sam", "tick 2 shows Sam");
+    runNextTimer();
+    eq(domMem.map.drumName.textContent, "Ben", "tick 3 shows Ben");
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      return Promise.resolve(makeRoomState({{ tayaId: "p3", tayaUid: "u_mem3", currentStep: "roulette", roomStep: "roulette" }}));
+    }};
+    await refreshLiveRoomSilently();
+    eq(isSpinning, true, "mid-spin DB update must NOT cut member animation short");
+    eq(renderCalls.length, 0, "mid-spin DB update defers render until animation ends");
+    eq(state.tayaId, null, "state not prematurely stamped before drum stops");
+
+    // Finish remaining animation ticks -> must immediately reveal saved DB result (p3)
+    var remTicks = flushAllTimers();
+    ok(remTicks >= 10, "animation played out all remaining ticks");
+    eq(isSpinning, false);
+    eq(isBroadcastSpin, false);
+    eq(state.tayaId, "p3", "when animation ends, member shows authoritative DB result (p3)");
+    eq(renderCalls.length, 1, "rendered saved DB result at animation end");
+    eq(reassignCalls.length, 0, "member still never wrote Taya");
+
+    // 5. If Host's DB save FAILS (no DB update arrives during spin), reconcile timer restores DB truth
+    var domFail = makeDrumDom();
+    globalThis.document = domFail.doc;
+    state = makeRoomState({{ tayaId: null, myParticipantId: "p2", activeViewerId: "p2" }});
+    lastSyncedRoomStep = "roulette";
+    renderCalls = [];
+    timers.clear();
+    var dbFetchCount = 0;
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      dbFetchCount += 1;
+      return Promise.resolve(makeRoomState({{ tayaId: null, currentStep: "roulette", roomStep: "roulette" }}));
+    }};
+
+    eq(handleIncomingRouletteSpinBroadcast({{ winnerId: "p2", payerIds: ["p1", "p2", "p3"], startIndex: 0 }}), true);
+    // Run animation ticks only (stop once isSpinning flips false)
+    var guard = 0;
+    while (isSpinning && guard < 100) {{ runNextTimer(); guard += 1; }}
+    eq(isSpinning, false);
+    eq(domFail.map.drumName.textContent, "Sam", "drum landed visually on broadcast winner");
+    eq(timers.size, 1, "reconcile timer armed when no DB update arrived during spin");
+    // Fire reconcile timer -> fetches DB (tayaId: null) -> renders DB truth
+    runNextTimer();
+    await flushMicrotasks();
+    eq(dbFetchCount, 1, "reconcile timer fetched DB");
+    eq(state.tayaId, null, "member stays on DB truth (null) after Host save failure");
+    eq(renderCalls.length, 1, "re-rendered back to DB state after reconcile");
+
+    // Host save failure also re-renders Host back to DB state
+    authUser = {{ id: "u_host", is_anonymous: false }};
+    state = makeRoomState({{ myParticipantId: "p1", activeViewerId: "p1", tayaId: null }});
+    renderCalls = [];
+    testToasts = [];
+    SessionStore.adapters.cloud.reassignTaya = function() {{
+      return Promise.resolve({{ ok: false, reason: "payments_exist" }});
+    }};
+    crownTaya("p2", false, false);
+    await flushMicrotasks();
+    eq(renderCalls.length, 1, "Host re-renders back to DB truth when reassignTaya fails");
+
+    // 6. Missed broadcast -> DB room update still updates member to DB truth
+    authUser = {{ id: "u_mem2", is_anonymous: true }};
+    state = makeRoomState({{ tayaId: null, myParticipantId: "p2", activeViewerId: "p2" }});
+    renderCalls = [];
+    timers.clear();
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      return Promise.resolve(makeRoomState({{ tayaId: "p2", tayaUid: "u_mem2", currentStep: "roulette", roomStep: "roulette" }}));
+    }};
+    await refreshLiveRoomSilently();
+    eq(state.tayaId, "p2", "missed broadcast still converges to DB Taya");
+    eq(renderCalls.length, 1);
+
+    // 7. Ignore broadcast on other screens & ignore unknown/Libre/duplicate/malformed participant IDs
+    timers.clear();
+    ["lobby", "taya-entry", "claiming-settle"].forEach(function(step) {{
+      state = makeRoomState({{ currentStep: step, roomStep: step, tayaId: step === "lobby" ? null : "p1" }});
+      eq(handleIncomingRouletteSpinBroadcast({{ winnerId: "p2", payerIds: ["p1", "p2", "p3"] }}), false, "ignored on " + step);
+      eq(isSpinning, false);
+      eq(timers.size, 0);
+    }});
+
+    state = makeRoomState({{ currentStep: "roulette", roomStep: "roulette", tayaId: null }});
+    [
+      null,
+      {{}},
+      {{ winnerId: "p_unknown", payerIds: ["p1", "p2", "p3"] }},
+      {{ winnerId: "p2", payerIds: ["p1", "p2", "p_unknown"] }},
+      {{ winnerId: "p4", payerIds: ["p1", "p2", "p4"] }},
+      {{ winnerId: "p2", payerIds: ["p1", "p2", "p4"] }},
+      {{ winnerId: "p2", payerIds: ["p2", "p2"] }},
+      {{ winnerId: "p3", payerIds: ["p1", "p2"] }},
+      {{ winnerId: "p1", payerIds: ["p1"] }}
+    ].forEach(function(badPayload, idx) {{
+      eq(handleIncomingRouletteSpinBroadcast(badPayload), false, "rejects invalid/unknown payload #" + idx);
+      eq(isSpinning, false);
+      eq(timers.size, 0);
+    }});
+
+    // 8. Reduced motion ON -> skips animation straight to result, never writes Taya, reconciles on failed Host save
+    var domReduced = makeDrumDom();
+    globalThis.document = domReduced.doc;
+    testReducedMotion = true;
+    state = makeRoomState({{ currentStep: "roulette", roomStep: "roulette", tayaId: null }});
+    reassignCalls = [];
+    renderCalls = [];
+    timers.clear();
+    SessionStore.adapters.cloud.fetchRoom = function() {{
+      return Promise.resolve(makeRoomState({{ tayaId: null, currentStep: "roulette", roomStep: "roulette" }}));
+    }};
+    eq(handleIncomingRouletteSpinBroadcast({{ winnerId: "p2", payerIds: ["p1", "p2", "p3"], startIndex: 0 }}), true);
+    eq(isSpinning, false, "reduced motion skips spin animation");
+    eq(spinTimer, null, "reduced motion starts no drum tick timer");
+    eq(domReduced.map.drumName.textContent, "Sam", "reduced motion skips straight to winner display");
+    eq(domReduced.map.drumCaption.textContent, "CROWNED TAYA");
+    eq(state.tayaId, null, "reduced motion never writes Taya");
+    eq(reassignCalls.length, 0);
+    eq(timers.size, 1, "reduced motion arms DB reconcile timer");
+    runNextTimer();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    eq(state.tayaId, null, "reconcile keeps DB truth if Host save failed");
+    eq(renderCalls.length, 1);
+
+    // 9. Pass-around (Offline) mode stays unchanged: local animation, zero broadcasts, sets local tayaId
+    var domOff = makeDrumDom();
+    globalThis.document = domOff.doc;
+    testReducedMotion = false;
+    authUser = null;
+    broadcastSent = [];
+    renderCalls = [];
+    timers.clear();
+    state = makeSession({{
+      sessionMode: "local",
+      liveRoomId: null,
+      currentStep: "roulette",
+      tayaId: null,
+      activeViewerId: "p1",
+      participants: [
+        {{ id: "p1", name: "Alex", isLibre: false }},
+        {{ id: "p2", name: "Sam", isLibre: false }}
+      ]
+    }});
+    runRouletteSpin(false);
+    eq(broadcastSent.length, 0, "pass-around mode never broadcasts");
+    eq(isSpinning, true, "pass-around mode still animates locally");
+    flushAllTimers();
+    eq(isSpinning, false);
+    ok(state.tayaId === "p1" || state.tayaId === "p2", "pass-around mode crowns local Taya");
+    eq(renderCalls.length, 1);
+  }} finally {{
+    cancelRouletteSpin({{ discardPendingDb: true }});
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+    testReducedMotion = prevReduced;
+    state = prevState;
+    authUser = prevAuth;
+    liveConnectionStatus = prevConn;
+    globalThis.document = prevDoc;
+    testRenderSpy = prevSpy;
+    SessionStore.adapters.cloud.fetchRoom = prevFetchRoom;
+    SessionStore.adapters.cloud.reassignTaya = prevReassign;
+    SessionStore.adapters.cloud.broadcastRouletteSpin = prevBroadcast;
+    lastSyncedRoomStep = prevLastRoomStep;
+    pendingJoinLookup = prevPending;
+    liveRefreshInFlight = false;
+    liveRefreshQueued = false;
+    liveRenderDeferred = false;
+    pendingAutoAdvanceStep = null;
+    spinPendingFreshState = null;
+    testToasts = [];
+    testBroadcastSpinCalls = [];
+    testReassignTayaCalls = [];
   }}
 }}]);
 

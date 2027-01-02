@@ -236,6 +236,7 @@ const {
 {
   let signedBatchCalls = 0;
   const tableHandlers = [];
+  const broadcastHandlers = [];
 
   sandboxWindow.supabase = {
     createClient() {
@@ -269,8 +270,9 @@ const {
         },
         channel() {
           const ch = {
-            on(_type, _filter, cb) {
-              tableHandlers.push(cb);
+            on(type, _filter, cb) {
+              if (type === "postgres_changes") tableHandlers.push(cb);
+              else if (type === "broadcast") broadcastHandlers.push(cb);
               return ch;
             },
             subscribe(cb) {
@@ -305,6 +307,7 @@ const {
     refetchCount += 1;
   });
   assert.equal(tableHandlers.length, 6, "subscribed to all 6 room tables");
+  assert.equal(broadcastHandlers.length, 1, "subscribed to roulette_spin broadcast on existing channel");
 
   for (let i = 0; i < 40; i += 1) {
     tableHandlers[i % tableHandlers.length]({ eventType: "UPDATE", new: { id: i } });
